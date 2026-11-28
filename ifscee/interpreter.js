@@ -368,6 +368,7 @@ class IFSCeeInterpreter {
         this.maxCallStackDepth = 1000;
         this.typedefs = new Map();
         this.randSeed = 42; // Seed padrão do rand()
+        this.literaisInternados = new WeakMap(); // nó da AST -> endereço no RODATA
         TypeSystem.structDefs = new Map(); // Reset entre execuções
         this.registerBuiltIns();
     }
@@ -445,8 +446,9 @@ class IFSCeeInterpreter {
         }});
 
         this.globalScope.symbols.set('rand', { type: 'BuiltIn', execute: function*(args, i) {
-            // LCG: mesmos parâmetros do glibc
-            self.randSeed = (1103515245 * self.randSeed + 12345) & 0x7FFFFFFF;
+            // LCG com os parâmetros do exemplo da norma C (a sequência difere da glibc);
+            // Math.imul evita a perda de precisão do produto acima de 2^53
+            self.randSeed = (Math.imul(1103515245, self.randSeed) + 12345) & 0x7FFFFFFF;
             return self.randSeed;
         }});
 
@@ -466,7 +468,7 @@ class IFSCeeInterpreter {
         // printf completo com width, precision, flags, length modifiers
         this.globalScope.symbols.set('printf', { type: 'BuiltIn', execute: function*(args, i) {
             if (args.length === 0) return 0;
-            const output = self.formatPrintf(args, i);
+            const output = self.formatPrintf(args, i, true);
             yield { type: 'TERMINAL_PRINT', output };
             return output.length;
         }});
@@ -495,26 +497,26 @@ class IFSCeeInterpreter {
             // fprintf(stream, format, ...) - ignora stream, imprime no terminal
             if (args.length < 2) return 0;
             const fmtArgs = args.slice(1);
-            const output = self.formatPrintf(fmtArgs, i);
+            const output = self.formatPrintf(fmtArgs, i, true);
             yield { type: 'TERMINAL_PRINT', output };
             return output.length;
         }});
 
         this.globalScope.symbols.set('puts', { type: 'BuiltIn', execute: function*(args, i) {
             const str = typeof args[0] === 'number' ? i.memory.readString(args[0]) : String(args[0] || '');
-            yield { type: 'TERMINAL_PRINT', output: str + '<br>' };
+            yield { type: 'TERMINAL_PRINT', output: str + '\n' };
             return str.length + 1;
         }});
 
         this.globalScope.symbols.set('putchar', { type: 'BuiltIn', execute: function*(args) {
             const ch = typeof args[0] === 'number' ? String.fromCharCode(args[0]) : args[0];
-            yield { type: 'TERMINAL_PRINT', output: ch === '\n' ? '<br>' : ch };
+            yield { type: 'TERMINAL_PRINT', output: ch };
             return args[0];
         }});
 
         // scanf básico (não-interativo, retorna 0)
         this.globalScope.symbols.set('scanf', { type: 'BuiltIn', execute: function*(args, i) {
-            yield { type: 'TERMINAL_PRINT', output: '<em style="color:#ffaa00;">[scanf não suportado interativamente]</em>' };
+            yield { type: 'TERMINAL_PRINT', output: '[scanf não suportado interativamente]\n' };
             return 0;
         }});
 
@@ -821,6 +823,12 @@ class IFSCeeInterpreter {
             else { output += ch; }
         }
         return output;
+    }
+
+    // Regra única de verdade, como em C: zero, nulo e o caractere '\0' são falsos
+    ehVerdadeiro(valor) {
+        if (typeof valor === 'string') return valor !== '' && valor !== '\0';
+        return valor !== 0 && valor !== null && valor !== undefined && valor !== false && !Number.isNaN(valor);
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -1251,7 +1259,7 @@ class IFSCeeInterpreter {
                 case '+=': finalVal = currentVal + rightVal; break;
                 case '-=': finalVal = currentVal - rightVal; break;
                 case '*=': finalVal = currentVal * rightVal; break;
-                case '/=': finalVal = Math.floor(currentVal / rightVal); break;
+                case '/=': finalVal = TypeSystem.isFloat(meta && meta.type) ? currentVal / rightVal : Math.trunc(currentVal / rightVal); break;
                 case '%=': finalVal = currentVal % rightVal; break;
                 case '&=': finalVal = currentVal & rightVal; break;
                 case '|=': finalVal = currentVal | rightVal; break;
@@ -1291,28 +1299,35 @@ class IFSCeeInterpreter {
         }
         if (node.operator === '!') {
             const val = yield* this.visit(node.argument, env);
-            return (val === 0 || val === false) ? 1 : 0;
+            return this.ehVerdadeiro(val) ? 0 : 1;
         }
         if (node.operator === '~') {
             const val = yield* this.visit(node.argument, env);
             return ~val;
         }
         if (node.operator === '++' || node.operator === '--') {
-            let addr;
-            if (node.argument.type === 'Identifier') {
-                addr = env.resolveAddress(node.argument.name);
-            } else if (node.argument.type === 'MemberExpression') {
-                addr = yield* this.resolveMemberAddress(node.argument, env);
-            } else {
-                throw new Error(`[Linha ${node.line}] ++ e -- requerem l-value.`);
-            }
-            let val = this.memory.read(addr);
-            val = node.operator === '++' ? val + 1 : val - 1;
-            this.memory.write(addr, val);
-            const memorySnapshot = this.memory.createSnapshot();
-            yield { type: 'MEM_UPDATE', memory: this.memory, memorySnapshot };
-            return val;
+            const endereco = yield* this.pegaEnderecoLvalue(node.argument, env);
+            const valorAntigo = this.memory.read(endereco);
+            const valorNovo = node.operator === '++' ? valorAntigo + 1 : valorAntigo - 1;
+            this.memory.write(endereco, valorNovo);
+            yield { type: 'MEM_UPDATE', memory: this.memory, memorySnapshot: this.memory.createSnapshot() };
+            return node.ehPrefixo ? valorNovo : valorAntigo;
         }
+    }
+
+    *pegaEnderecoLvalue(no, env) {
+        if (no.type === 'Identifier') return env.resolveAddress(no.name);
+        if (no.type === 'MemberExpression') return yield* this.resolveMemberAddress(no, env);
+        if (no.type === 'UnaryExpression' && no.operator === '*') return yield* this.visit(no.argument, env);
+        if (no.type === 'IndexExpression') {
+            const base = yield* this.visit(no.arrayObject, env);
+            const indices = [];
+            for (const expr of no.indexExpressions) indices.push(yield* this.visit(expr, env));
+            const meta = this.memory.allocations.get(base);
+            const deslocamento = meta && meta.isArray ? this.getFlatOffset(meta.dimensions, indices, no.line) : indices[0];
+            return base + deslocamento * (meta ? meta.byteSize : 4);
+        }
+        throw new Error(`[Linha ${no.line}] Expressão não é um l-value.`);
     }
 
     *visitIndex(node, env) {
@@ -1417,15 +1432,15 @@ class IFSCeeInterpreter {
         // Short-circuit para && e ||
         if (node.operator === '&&') {
             const l = yield* this.visit(node.left, env);
-            if (l === 0 || l === false) return 0;
+            if (!this.ehVerdadeiro(l)) return 0;
             const r = yield* this.visit(node.right, env);
-            return (r !== 0 && r !== false) ? 1 : 0;
+            return this.ehVerdadeiro(r) ? 1 : 0;
         }
         if (node.operator === '||') {
             const l = yield* this.visit(node.left, env);
-            if (l !== 0 && l !== false) return 1;
+            if (this.ehVerdadeiro(l)) return 1;
             const r = yield* this.visit(node.right, env);
-            return (r !== 0 && r !== false) ? 1 : 0;
+            return this.ehVerdadeiro(r) ? 1 : 0;
         }
 
         const l = yield* this.visit(node.left, env);
@@ -1455,7 +1470,7 @@ class IFSCeeInterpreter {
 
     *visitTernary(node, env) {
         const cond = yield* this.visit(node.condition, env);
-        if (cond !== 0 && cond !== false) {
+        if (this.ehVerdadeiro(cond)) {
             return yield* this.visit(node.consequent, env);
         } else {
             return yield* this.visit(node.alternate, env);
@@ -1469,7 +1484,7 @@ class IFSCeeInterpreter {
 
     *visitIf(node, env) {
         const cond = yield* this.visit(node.condition, env);
-        if (cond !== 0 && cond !== false) {
+        if (this.ehVerdadeiro(cond)) {
             const bEnv = new Environment(this.memory, env);
             const r = yield* this.visitBlock(node.consequent, bEnv); bEnv.destroy();
             if (r) return r;
@@ -1485,7 +1500,7 @@ class IFSCeeInterpreter {
         while (true) {
             yield { type: 'STEP', nextLine: node.line, previousLine: this.lastLine, memory: this.memory };
             this.lastLine = node.line;
-            const cond = yield* this.visit(node.condition, env); if (!cond) break;
+            const cond = yield* this.visit(node.condition, env); if (!this.ehVerdadeiro(cond)) break;
             const bEnv = new Environment(this.memory, env);
             const r = yield* this.visitBlock(node.body, bEnv); bEnv.destroy();
             if (r && r.type === 'RETURN') return r;
@@ -1502,7 +1517,7 @@ class IFSCeeInterpreter {
             if (r && r.type === 'BREAK') break;
             yield { type: 'STEP', nextLine: node.line, previousLine: this.lastLine, memory: this.memory };
             this.lastLine = node.line;
-        } while (yield* this.visit(node.condition, env));
+        } while (this.ehVerdadeiro(yield* this.visit(node.condition, env)));
         return null;
     }
 
@@ -1512,7 +1527,7 @@ class IFSCeeInterpreter {
         while (true) {
             yield { type: 'STEP', nextLine: node.line, previousLine: this.lastLine, memory: this.memory };
             this.lastLine = node.line;
-            if (node.condition) { const cond = yield* this.visit(node.condition, forEnv); if (!cond) break; }
+            if (node.condition) { const cond = yield* this.visit(node.condition, forEnv); if (!this.ehVerdadeiro(cond)) break; }
             const bodyEnv = new Environment(this.memory, forEnv);
             const r = yield* this.visitBlock(node.body, bodyEnv); bodyEnv.destroy();
             if (r && r.type === 'RETURN') { forEnv.destroy(); return r; }
@@ -1523,36 +1538,32 @@ class IFSCeeInterpreter {
     }
 
     *visitSwitch(node, env) {
-        const memorySnapshot = this.memory.createSnapshot();
-        const val = yield* this.visit(node.discriminant, env);
-        let matched = false;
-        let fell = false; // fall-through
-
-        for (const c of node.cases) {
-            if (!fell && c.test !== null) {
-                const caseVal = yield* this.visit(c.test, env);
-                if (val === caseVal) matched = true;
-            }
-            if (c.test === null && !matched) {
-                // default: executa se nenhum case bateu
-                matched = true;
-            }
-
-            if (matched || fell) {
-                fell = true;
-                const bEnv = new Environment(this.memory, env);
-                const r = yield* this.visitBlock(c.consequent, bEnv);
-                bEnv.destroy();
-                if (r && r.type === 'BREAK') { fell = false; break; }
-                if (r && r.type === 'RETURN') return r;
-            }
+        const valor = yield* this.visit(node.discriminant, env);
+        let inicio = -1;
+        for (let k = 0; k < node.cases.length && inicio < 0; k++) {
+            const caso = node.cases[k];
+            if (caso.test !== null && (yield* this.visit(caso.test, env)) === valor) inicio = k;
+        }
+        if (inicio < 0) inicio = node.cases.findIndex(caso => caso.test === null);
+        if (inicio < 0) return null;
+        for (let k = inicio; k < node.cases.length; k++) {
+            const escopo = new Environment(this.memory, env);
+            const r = yield* this.visitBlock(node.cases[k].consequent, escopo);
+            escopo.destroy();
+            if (r && r.type === 'BREAK') break;
+            if (r && (r.type === 'RETURN' || r.type === 'CONTINUE')) return r;
         }
         return null;
     }
 
     visitLiteral(node) {
-        if (node.rawType === 'STRING') return this.memory.allocateStringLiteral(node.value);
-        return node.value;
+        if (node.rawType !== 'STRING') return node.value;
+        let endereco = this.literaisInternados.get(node);
+        if (endereco === undefined || !this.memory.ram.has(endereco)) {
+            endereco = this.memory.allocateStringLiteral(node.value);
+            this.literaisInternados.set(node, endereco);
+        }
+        return endereco;
     }
 }
 

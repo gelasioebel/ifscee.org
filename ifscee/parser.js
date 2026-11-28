@@ -731,9 +731,9 @@ class IFSCeeParser {
 
         if (token.type === 'OPERATOR' && ['&', '*', '!', '~', '++', '--'].includes(token.value)) {
             const op = this.consume('OPERATOR');
-            // & seguido de identifier pode ser address-of
-            // * seguido de expr pode ser deref
-            return new UnaryExpressionNode(op.value, this.parseUnary(), op.line);
+            const no = new UnaryExpressionNode(op.value, this.parseUnary(), op.line);
+            if (op.value === '++' || op.value === '--') no.ehPrefixo = true;
+            return no;
         }
 
         // Unário + e -
@@ -777,7 +777,9 @@ class IFSCeeParser {
                 const field = this.consume('IDENTIFIER').value;
                 left = new MemberExpressionNode(left, field, true, left.line);
             } else if (this.peek().type === 'OPERATOR' && ['++', '--'].includes(this.peek().value)) {
-                const op = this.consume('OPERATOR'); left = new UnaryExpressionNode(op.value, left, op.line);
+                const op = this.consume('OPERATOR');
+                left = new UnaryExpressionNode(op.value, left, op.line);
+                left.ehPrefixo = false;
             } else { break; }
         }
         return left;

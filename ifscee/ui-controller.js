@@ -23,34 +23,43 @@ let playSpeed = 5;
 let parsedAST = null;
 let astVisible = false;
 
-function highlightSyntax(code) {
-    const keywords = ['if', 'else', 'while', 'for', 'do', 'break', 'continue', 'return', 'sizeof',
-        'switch', 'case', 'default', 'typedef', 'struct', 'union', 'enum', 'goto'];
-    const types = ['int', 'char', 'void', 'float', 'double', 'short', 'long', 'unsigned', 'signed',
-        'const', 'static', 'extern', 'volatile', '_Bool', 'bool', 'size_t'];
-    const stdFunctions = ['printf', 'scanf', 'malloc', 'free', 'calloc', 'realloc', 'sizeof',
-        'puts', 'putchar', 'sprintf', 'snprintf', 'fprintf',
-        'strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp',
-        'strchr', 'strstr', 'memcpy', 'memmove', 'memset', 'memcmp',
-        'atoi', 'atof', 'atol', 'abs', 'rand', 'srand', 'exit',
-        'sin', 'cos', 'tan', 'sqrt', 'pow', 'ceil', 'floor', 'fabs', 'log',
-        'isalpha', 'isdigit', 'isspace', 'toupper', 'tolower'];
+function escapaHtml(texto) {
+    return String(texto)
+        .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
 
-    let result = code;
-    result = result.replace(/(\/\/.*$)/gm, '<span class="syntax-comment">$1</span>');
-    result = result.replace(/(#\w+.*$)/gm, '<span class="syntax-preprocessor">$1</span>');
-    result = result.replace(/("(?:[^"\\]|\\.)*")/g, '<span class="syntax-string">$1</span>');
-    result = result.replace(/\b(\d+\.?\d*[fFlLuU]*)\b/g, '<span class="syntax-number">$1</span>');
-    keywords.forEach(kw => {
-        result = result.replace(new RegExp(`\\b(${kw})\\b`, 'g'), '<span class="syntax-keyword">$1</span>');
-    });
-    types.forEach(type => {
-        result = result.replace(new RegExp(`\\b(${type})\\b`, 'g'), '<span class="syntax-type">$1</span>');
-    });
-    stdFunctions.forEach(fn => {
-        result = result.replace(new RegExp(`\\b(${fn})\\b(?=\\s*\\()`, 'g'), '<span class="syntax-function">$1</span>');
-    });
-    return result;
+const palavrasChave = new Set(['if', 'else', 'while', 'for', 'do', 'break', 'continue', 'return', 'sizeof',
+    'switch', 'case', 'default', 'typedef', 'struct', 'union', 'enum', 'goto']);
+const tiposC = new Set(['int', 'char', 'void', 'float', 'double', 'short', 'long', 'unsigned', 'signed',
+    'const', 'static', 'extern', 'volatile', '_Bool', 'bool', 'size_t']);
+const funcoesPadrao = new Set(['printf', 'scanf', 'malloc', 'free', 'calloc', 'realloc',
+    'puts', 'putchar', 'sprintf', 'snprintf', 'fprintf',
+    'strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp',
+    'strchr', 'strstr', 'memcpy', 'memmove', 'memset', 'memcmp',
+    'atoi', 'atof', 'atol', 'abs', 'rand', 'srand', 'exit',
+    'sin', 'cos', 'tan', 'sqrt', 'pow', 'ceil', 'floor', 'fabs', 'log',
+    'isalpha', 'isdigit', 'isspace', 'toupper', 'tolower']);
+
+function realcaSintaxe(linha) {
+    const padrao = /(\/\/.*$)|(#\w+.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\b\d+(?:\.\d+)?[fFlLuU]*\b)|(\b[A-Za-z_]\w*\b)/g;
+    let saida = '';
+    let ultimo = 0;
+    for (const m of linha.matchAll(padrao)) {
+        const [texto, comentario, diretiva, literal, numero, palavra] = m;
+        saida += escapaHtml(linha.slice(ultimo, m.index));
+        let classe = null;
+        if (comentario) classe = 'syntax-comment';
+        else if (diretiva) classe = 'syntax-preprocessor';
+        else if (literal) classe = 'syntax-string';
+        else if (numero) classe = 'syntax-number';
+        else if (palavrasChave.has(palavra)) classe = 'syntax-keyword';
+        else if (tiposC.has(palavra)) classe = 'syntax-type';
+        else if (funcoesPadrao.has(palavra) && /^\s*\(/.test(linha.slice(m.index + texto.length))) classe = 'syntax-function';
+        saida += classe ? `<span class="${classe}">${escapaHtml(texto)}</span>` : escapaHtml(texto);
+        ultimo = m.index + texto.length;
+    }
+    return saida + escapaHtml(linha.slice(ultimo));
 }
 
 btnPrepare.addEventListener('click', () => {
@@ -73,7 +82,13 @@ btnPrepare.addEventListener('click', () => {
         enterExecutionMode(sourceCode); toggleButtons(true);
         renderAST(parsedAST);
         outputPanel.innerHTML = '<em>Sistema pronto. Clique em "Próximo".</em>';
-    } catch (e) { outputPanel.innerHTML = `<span style="color: #ff5252;">${e.message}</span>`; }
+    } catch (e) {
+        outputPanel.replaceChildren();
+        const aviso = document.createElement('div');
+        aviso.className = 'saida-erro';
+        aviso.textContent = e.message;
+        outputPanel.append(aviso);
+    }
 });
 
 btnNext.addEventListener('click', () => {
@@ -139,17 +154,26 @@ speedControl.addEventListener('input', (e) => {
     speedDisplay.textContent = `${playSpeed}x`;
     if (autoPlayInterval) {
         clearInterval(autoPlayInterval); autoPlayInterval = null;
-        btnPlay.click(); btnPlay.click();
+        btnPlay.click();
     }
 });
 
+const limitePassos = 100000;
 btnLast.addEventListener('click', () => {
     if (!executionEngine) return;
+    let passos = 0;
     let res = executionEngine.next();
     while (!res.done) {
-        history.push(res.value); currentStepIndex++; applyState(res.value);
+        history.push(res.value);
         if (['PROGRAM_END', 'ERROR'].includes(res.value.type)) break;
+        if (++passos >= limitePassos) break;
         res = executionEngine.next();
+    }
+    if (history.length === 0) return;
+    currentStepIndex = history.length - 1;
+    applyState(history[currentStepIndex]);
+    if (passos >= limitePassos) {
+        mostraAviso(`Parado após ${limitePassos.toLocaleString('pt-BR')} passos: possível laço infinito. Clique em Último para continuar.`);
     }
 });
 
@@ -162,7 +186,6 @@ function applyState(state) {
     if (currentStepIndex >= 0) rebuildOutput();
 
     if (state.type === 'ERROR') {
-        outputPanel.innerHTML += `<br><span style="color: #ff5252;">${state.message}</span>`;
         updateLineHighlights(null, state.previousLine);
         highlightASTNode(null); return;
     }
@@ -171,7 +194,6 @@ function applyState(state) {
     if (state.memory) { renderMemory(state.memory); updateWatchPanel(state.memory); }
 
     if (state.type === 'PROGRAM_END') {
-        outputPanel.innerHTML += `<br><strong style="color: #4caf50;">Fim do programa (Cód: ${state.exitCode})</strong>`;
         updateLineHighlights(null, state.previousLine);
         highlightASTNode(null);
     } else if (state.type === 'STEP') {
@@ -181,13 +203,40 @@ function applyState(state) {
 }
 
 function rebuildOutput() {
-    outputPanel.innerHTML = '<em>Sistema pronto. Clique em "Próximo".</em>';
+    outputPanel.replaceChildren();
+    const textoPrograma = document.createElement('span');
+    outputPanel.append(textoPrograma);
+    let texto = '';
     for (let i = 0; i <= currentStepIndex; i++) {
-        const step = history[i];
-        if (step.type === 'TERMINAL_PRINT') outputPanel.innerHTML += `<div>> ${step.output}</div>`;
-        else if (step.type === 'ERROR') outputPanel.innerHTML += `<br><span style="color: #ff5252;">${step.message}</span>`;
-        else if (step.type === 'PROGRAM_END') outputPanel.innerHTML += `<br><strong style="color: #4caf50;">Fim do programa (Cód: ${step.exitCode})</strong>`;
+        const passo = history[i];
+        if (passo.type === 'TERMINAL_PRINT') texto += passo.output;
+        else if (passo.type === 'ERROR' || passo.type === 'PROGRAM_END') {
+            const aviso = document.createElement('div');
+            aviso.className = passo.type === 'ERROR' ? 'saida-erro' : 'saida-fim';
+            aviso.textContent = passo.type === 'ERROR' ? passo.message : `Fim do programa (código ${passo.exitCode})`;
+            outputPanel.append(aviso);
+        }
     }
+    textoPrograma.textContent = texto;
+}
+
+function ehTerminador(valor) {
+    return valor === '\0' || valor === 0;
+}
+
+function exibeValorMemoria(valor, tipo) {
+    const ehChar = typeof tipo === 'string' && tipo.includes('char') && !tipo.includes('*');
+    if (ehChar && ehTerminador(valor)) return '<span class="null-terminator">\\0</span>';
+    if (ehChar && typeof valor === 'string') return escapaHtml(`'${valor}'`);
+    if (ehChar && typeof valor === 'number') return escapaHtml(`'${String.fromCharCode(valor)}' (${valor})`);
+    return escapaHtml(valor);
+}
+
+function mostraAviso(texto) {
+    const aviso = document.createElement('div');
+    aviso.className = 'saida-aviso';
+    aviso.textContent = texto;
+    outputPanel.append(aviso);
 }
 
 function highlightASTNode(line) {
@@ -237,8 +286,8 @@ function renderMemory(memoryManager) {
 
         // ── Struct rendering ──────────────────────────────────────────
         if (meta.isStruct) {
-            let html = `<div><strong>${meta.name}</strong> ${regionBadge}`;
-            html += ` <span style="color:#7e57c2; font-size:0.85em; font-weight:bold;">struct ${meta.structName}</span>`;
+            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge}`;
+            html += ` <span style="color:#7e57c2; font-size:0.85em; font-weight:bold;">struct ${escapaHtml(meta.structName)}</span>`;
             html += `<br><span style="color:#666; font-size:0.8em;">(${meta.totalSize} bytes | Addr: ${startAddress})</span></div>`;
 
             html += `<div class="struct-fields-container" style="margin-top: 8px; border: 2px solid #7e57c2; border-radius: 6px; overflow: hidden;">`;
@@ -255,18 +304,14 @@ function renderMemory(memoryManager) {
                     for (let k = 0; k < Math.min(field.totalLength, 32); k++) {
                         const cellAddr = addr + (k * TypeSystem.getSize(field.type));
                         const val = memoryManager.ram.has(cellAddr) ? memoryManager.ram.get(cellAddr) : null;
-                        let display;
-                        if (val === null) display = '<span class="uninitialized-memory">lixo</span>';
-                        else if (val === '\0') display = '<span class="null-terminator">\\0</span>';
-                        else if (field.type.includes('char') && typeof val === 'string') display = `'${val}'`;
-                        else display = val;
+                        const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, field.type);
                         html += `<div class="array-cell" title="RAM: ${cellAddr}"><span class="array-index">[${k}]</span>${display}</div>`;
                     }
                     if (field.totalLength > 32) html += `<div class="array-cell">...</div>`;
                     html += `</div></div>`;
                 } else {
                     const val = memoryManager.ram.has(addr) ? memoryManager.ram.get(addr) : null;
-                    const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : val;
+                    const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, field.type);
                     html += `<div style="padding: 6px 8px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center;">`;
                     html += `<span><span style="color:#1976d2; font-weight:bold;">.${field.name}</span> <span style="color:#888; font-size:0.8em;">(${field.type})</span></span>`;
                     html += `<span style="font-family: monospace; font-weight: bold; color: #2e7d32;">${display}</span>`;
@@ -279,7 +324,7 @@ function renderMemory(memoryManager) {
         }
         // ── Array rendering ───────────────────────────────────────────
         else if (meta.isArray) {
-            let html = `<div><strong>${meta.name}</strong> ${regionBadge} <br><span style="color:#666; font-size:0.8em;">(Dimensões: [${meta.dimensions.join('][')}] | Total: ${meta.totalLength * meta.byteSize} bytes)</span></div>`;
+            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge} <br><span style="color:#666; font-size:0.8em;">(Dimensões: [${meta.dimensions.join('][')}] | Total: ${meta.totalLength * meta.byteSize} bytes)</span></div>`;
 
             if (meta.dimensions.length === 2) {
                 const rows = meta.dimensions[0]; const cols = meta.dimensions[1];
@@ -288,8 +333,7 @@ function renderMemory(memoryManager) {
                     for (let c = 0; c < cols; c++) {
                         const addr = startAddress + (((r * cols) + c) * meta.byteSize);
                         const val = memoryManager.read(addr);
-                        let display = val === null ? '<span style="color:#f44336; font-size:0.8em;">lixo</span>' : val;
-                        if (meta.type === 'char' && val && val !== '\\0') display = `'${val}'`;
+                        const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, meta.type);
                         html += `<div style="background: #fff; padding: 8px; text-align: center; min-width: 45px;" title="RAM: ${addr}"><span style="display:block; font-size:0.7em; color:#888;">[${r}][${c}]</span>${display}</div>`;
                     }
                 }
@@ -299,8 +343,7 @@ function renderMemory(memoryManager) {
                 for (let i = 0; i < meta.totalLength; i++) {
                     const addr = startAddress + (i * meta.byteSize);
                     const val = memoryManager.read(addr);
-                    let display = val === null ? '<span class="uninitialized-memory">lixo</span>' : (val === '\\0' ? '<span class="null-terminator">\\0</span>' : val);
-                    if (meta.type === 'char' && val && val !== '\\0') display = `'${val}'`;
+                    const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, meta.type);
                     html += `<div class="array-cell" title="RAM: ${addr}"><span class="array-index">[${i}]</span>${display}</div>`;
                 }
                 html += `</div>`;
@@ -310,8 +353,8 @@ function renderMemory(memoryManager) {
         // ── Scalar rendering ──────────────────────────────────────────
         else {
             const val = memoryManager.read(startAddress);
-            const display = val === null ? '<span class="uninitialized-memory">Não inic.</span>' : val;
-            itemDiv.innerHTML = `<strong>${meta.name}</strong> = ${display} ${regionBadge} <div style="font-size: 0.8em; color: #888; margin-top: 4px;">Tipo: ${meta.type} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
+            const display = val === null ? '<span class="uninitialized-memory">Não inic.</span>' : exibeValorMemoria(val, meta.type);
+            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display} ${regionBadge} <div style="font-size: 0.8em; color: #888; margin-top: 4px;">Tipo: ${escapaHtml(meta.type)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
         }
         memoryVisualizer.appendChild(itemDiv);
     });
@@ -323,7 +366,7 @@ function enterExecutionMode(source) {
         const div = document.createElement('div');
         div.id = `line-${i + 1}`;
         div.className = 'code-line';
-        div.innerHTML = highlightSyntax(line);
+        div.innerHTML = realcaSintaxe(line);
         executionView.appendChild(div);
     });
     codeEditor.style.display = 'none'; executionView.style.display = 'block';
@@ -371,16 +414,16 @@ function updateWatchPanel(memoryManager) {
                 }
             }
         });
-        if (!found) value = '<span style="color: #888;">fora de escopo</span>';
-
         watchItem.innerHTML = `
             <div>
-                <span class="watch-item-name">${varName}</span>
+                <span class="watch-item-name"></span>
                 <span> = </span>
-                <span class="watch-item-value">${value}</span>
+                <span class="watch-item-value"></span>
             </div>
             <span class="watch-item-remove" title="Remover">✕</span>
         `;
+        watchItem.querySelector('.watch-item-name').textContent = varName;
+        watchItem.querySelector('.watch-item-value').textContent = found ? String(value) : 'fora de escopo';
         watchItem.querySelector('.watch-item-remove').addEventListener('click', () => {
             watchedVariables.delete(varName);
             updateWatchPanel(memoryManager);
@@ -423,7 +466,7 @@ function createASTNode(node, path) {
     if (!node || typeof node !== 'object') {
         const simpleDiv = document.createElement('div');
         simpleDiv.className = 'ast-node';
-        simpleDiv.innerHTML = `<span class="ast-value">${JSON.stringify(node)}</span>`;
+        simpleDiv.innerHTML = `<span class="ast-value">${escapaHtml(JSON.stringify(node))}</span>`;
         return simpleDiv;
     }
     const nodeDiv = document.createElement('div');
@@ -455,7 +498,7 @@ function createASTNode(node, path) {
             if (value && typeof value === 'object') {
                 const propHeader = document.createElement('div');
                 propHeader.style.marginTop = '5px';
-                propHeader.innerHTML = `<span class="ast-property">${key}:</span>`;
+                propHeader.innerHTML = `<span class="ast-property">${escapaHtml(key)}:</span>`;
                 childrenDiv.appendChild(propHeader);
                 if (Array.isArray(value)) {
                     value.forEach((item, index) => childrenDiv.appendChild(createASTNode(item, `${path}-${key}-${index}`)));
@@ -465,7 +508,7 @@ function createASTNode(node, path) {
             } else if (value !== null && value !== undefined) {
                 const propDiv = document.createElement('div');
                 propDiv.style.marginLeft = '20px';
-                propDiv.innerHTML = `<span class="ast-property">${key}:</span> <span class="ast-value">${JSON.stringify(value)}</span>`;
+                propDiv.innerHTML = `<span class="ast-property">${escapaHtml(key)}:</span> <span class="ast-value">${escapaHtml(JSON.stringify(value))}</span>`;
                 childrenDiv.appendChild(propDiv);
             }
         });
@@ -488,14 +531,14 @@ function hasASTChildren(node) {
 
 function getNodeDetails(node) {
     const details = [];
-    if (node.name) details.push(`<span class="ast-value">"${node.name}"</span>`);
-    if (node.structName) details.push(`<span class="ast-value">struct ${node.structName}</span>`);
-    if (node.varName) details.push(`<span class="ast-value">${node.varName}</span>`);
-    if (node.field) details.push(`<span class="ast-value">.${node.field}</span>`);
-    if (node.operator) details.push(`<span class="ast-value">op: ${node.operator}</span>`);
-    if (node.value !== undefined && node.type === 'Literal') details.push(`<span class="ast-value">= ${JSON.stringify(node.value)}</span>`);
-    if (node.varType) details.push(`<span class="ast-property">type: ${node.varType}</span>`);
-    if (node.returnType) details.push(`<span class="ast-property">returns: ${node.returnType}</span>`);
+    if (node.name) details.push(`<span class="ast-value">"${escapaHtml(node.name)}"</span>`);
+    if (node.structName) details.push(`<span class="ast-value">struct ${escapaHtml(node.structName)}</span>`);
+    if (node.varName) details.push(`<span class="ast-value">${escapaHtml(node.varName)}</span>`);
+    if (node.field) details.push(`<span class="ast-value">.${escapaHtml(node.field)}</span>`);
+    if (node.operator) details.push(`<span class="ast-value">op: ${escapaHtml(node.operator)}</span>`);
+    if (node.value !== undefined && node.type === 'Literal') details.push(`<span class="ast-value">= ${escapaHtml(JSON.stringify(node.value))}</span>`);
+    if (node.varType) details.push(`<span class="ast-property">type: ${escapaHtml(node.varType)}</span>`);
+    if (node.returnType) details.push(`<span class="ast-property">returns: ${escapaHtml(node.returnType)}</span>`);
     if (node.ehSeta !== undefined) details.push(`<span class="ast-property">${node.ehSeta ? '->' : '.'}</span>`);
     if (node.line) details.push(`<span style="color: #999;">line ${node.line}</span>`);
     return details.length > 0 ? ' ' + details.join(' ') : '';
@@ -526,7 +569,7 @@ btnExpandAll.addEventListener('click', () => {
 
 btnCollapseAll.addEventListener('click', () => {
     document.querySelectorAll('.ast-node').forEach(node => {
-        if (hasASTChildren(node)) {
+        if (node.querySelector(':scope > .ast-children')) {
             node.classList.add('ast-collapsed');
             const toggle = node.querySelector('.ast-toggle');
             if (toggle) toggle.textContent = '▶';

@@ -1,8 +1,9 @@
 /* 1. Importação da Fonte Lexend */
 @font-face {
     font-family: 'Lexend';
-    src: url('./Lexend/static/Lexend-VariableFont_wght.ttf') format('truetype');
+    src: url('./Lexend/Lexend-VariableFont_wght.ttf') format('truetype');
     font-weight: 100 900;
+    font-display: swap;
 }
 
 /* 2. Fundo clássico do Desktop Linux (Azul Real) */

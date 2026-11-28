@@ -21,8 +21,9 @@ describe('interpreter matches gcc output', () => {
             const source = readFileSync(sourcePath, 'utf8');
 
             const { stdout: expected } = runGcc(sourcePath);
-            const { stdout: actual } = runC(source);
+            const { stdout: actual, erro } = runC(source);
 
+            expect(erro).toBeNull();
             expect(actual).toBe(expected);
         });
     }
