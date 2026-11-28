@@ -1,3 +1,5 @@
+> **Texto histórico.** Escrito antes da auditoria de 28/11/2026 e mantido como registro. As pastas `ifscee001/` e `ifscee2/` citadas aqui saíram do repositório e estão na tag [`legado-2024`](https://github.com/gelasioebel/ifscee.org/tree/legado-2024). O manual de uso é [`ifscee/manual.html`](../../ifscee/manual.html); a visão geral atual está no [README](../../README.md).
+
 # IFSCee
 
 [![Status](https://img.shields.io/badge/status-em%20desenvolvimento-blue)](https://github.com/)
@@ -206,7 +208,7 @@ Contribuições são bem-vindas. Para manter o projeto organizado, siga estas re
 
 ### Antes de alterar
 - leia este `README2.md`;
-- consulte `MANUAL.md`;
+- consulte `ifscee/manual.html`;
 - revise `ifscee/Project Manual.md`;
 - observe a organização das pastas `ifscee/`, `ifscee001/` e `documentation/`.
 
@@ -275,7 +277,7 @@ A documentação foi organizada para apoiar leitura rápida e consulta aprofunda
 ### Arquivos e pastas principais
 - `README.md`
 - `README2.md`
-- `MANUAL.md`
+- `ifscee/manual.html`
 - `ifscee/Project Manual.md`
 - `ifscee/IFSCee.md`
 - `documentation/`
@@ -415,7 +417,7 @@ Não. Pela estrutura do repositório, ele inclui interface, lógica, documentaç
 Em geral, a pasta mais importante para a aplicação principal é `ifscee/`.
 
 ### Onde está a documentação mais completa?
-Consulte `MANUAL.md`, `README2.md`, `ifscee/Project Manual.md` e a pasta `documentation/`.
+Consulte `ifscee/manual.html`, `README2.md`, `ifscee/Project Manual.md` e a pasta `documentation/`.
 
 ### Existe uma versão histórica do projeto?
 Sim. A pasta `ifscee001/` cumpre esse papel e pode ser usada como referência de evolução, testes e documentação complementar.
@@ -465,7 +467,7 @@ Se você estiver chegando agora no repositório, o melhor caminho é:
 
 1. ler `README.md`;
 2. ler `README2.md`;
-3. abrir `MANUAL.md`;
+3. abrir `ifscee/manual.html`;
 4. consultar `ifscee/Project Manual.md`;
 5. revisar a pasta `documentation/`;
 6. explorar a estrutura de `ifscee/` e `ifscee001/`.

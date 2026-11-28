@@ -1,3 +1,5 @@
+> **Texto histórico.** Escrito antes da auditoria de 28/11/2026 e mantido como registro. As pastas `ifscee001/` e `ifscee2/` citadas aqui saíram do repositório e estão na tag [`legado-2024`](https://github.com/gelasioebel/ifscee.org/tree/legado-2024). O manual de uso é [`ifscee/manual.html`](../../ifscee/manual.html); a visão geral atual está no [README](../../README.md).
+
 # MANUAL DO PROJETO IFSCee
 
 ## 1. Introdução
@@ -1083,7 +1085,7 @@ Se precisar editar o projeto, ele também ajuda a localizar o arquivo certo sem 
 
 # 21. Encerramento
 
-Este `MANUAL.md` foi elaborado para ser usado como documentação completa do projeto IFSCee, em português brasileiro, com foco em clareza, organização e utilidade prática.
+Este `ifscee/manual.html` foi elaborado para ser usado como documentação completa do projeto IFSCee, em português brasileiro, com foco em clareza, organização e utilidade prática.
 
 Se desejar, este manual também pode ser convertido em uma destas versões:
 
@@ -1879,9 +1881,9 @@ Isso é um excelente sinal, porque facilita tanto a manutenção quanto a evolu�
 
 Se você quiser, posso transformar este manual em uma versão ainda mais útil em qualquer um destes formatos:
 
-1. **`MANUAL.md` pronto para colar no repositório**
+1. **`ifscee/manual.html` pronto para colar no repositório**
 2. **manual técnico com foco em desenvolvimento**
 3. **manual acadêmico com linguagem formal**
 4. **manual simplificado para novos colaboradores**
 
-Se quiser, eu já posso te entregar a próxima versão como um arquivo `MANUAL.md` finalizado.
+Se quiser, eu já posso te entregar a próxima versão como um arquivo `ifscee/manual.html` finalizado.

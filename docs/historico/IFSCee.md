@@ -1,3 +1,5 @@
+> **Texto histórico.** Escrito antes da auditoria de 28/11/2026 e mantido como registro. As pastas `ifscee001/` e `ifscee2/` citadas aqui saíram do repositório e estão na tag [`legado-2024`](https://github.com/gelasioebel/ifscee.org/tree/legado-2024). O manual de uso é [`ifscee/manual.html`](../../ifscee/manual.html); a visão geral atual está no [README](../../README.md).
+
 # IFSCee
 
 IFSCee é um projeto web organizado em camadas, com foco em interface, processamento de entrada, documentação e evolução histórica do sistema.
@@ -149,7 +151,7 @@ De forma simplificada, o funcionamento do projeto segue este caminho:
 
 Para uma explicação mais completa da estrutura do repositório, consulte:
 
-- `MANUAL.md`
+- `ifscee/manual.html`
 - `ifscee/Project Manual.md`
 - arquivos dentro de `documentation/`
 

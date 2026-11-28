@@ -1,3 +1,5 @@
+> **Texto histórico.** Escrito antes da auditoria de 28/11/2026 e mantido como registro. As pastas `ifscee001/` e `ifscee2/` citadas aqui saíram do repositório e estão na tag [`legado-2024`](https://github.com/gelasioebel/ifscee.org/tree/legado-2024). O manual de uso é [`ifscee/manual.html`](../../ifscee/manual.html); a visão geral atual está no [README](../../README.md).
+
 # IFSCee
 
 [![Status](https://img.shields.io/badge/status-em%20desenvolvimento-blue)](https://github.com/)
@@ -118,7 +120,7 @@ Edite:
 ### Documentação
 Consulte e atualize:
 
-- `MANUAL.md`
+- `ifscee/manual.html`
 - `ifscee/Project Manual.md`
 - `ifscee/IFSCee.md`
 - arquivos dentro de `documentation/`
@@ -144,7 +146,7 @@ De forma simplificada, o projeto funciona assim:
 
 Para uma explicação detalhada da estrutura do repositório, consulte:
 
-- `MANUAL.md`
+- `ifscee/manual.html`
 - `ifscee/Project Manual.md`
 - `documentation/`
 

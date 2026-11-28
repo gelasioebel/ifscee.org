@@ -3,3 +3,6 @@ node_modules/
 *.log
 .claude/
 staging/
+
+# Configurações pessoais da IDE (REPO-01)
+.idea/
