@@ -44,6 +44,238 @@ function binarioParaBytes(s) {
 const comoChar = (b) => (b << 24) >> 24;
 
 // ═══════════════════════════════════════════════════════════════════════
+// Inteiros de 64 bits exatos
+// Um inteiro é um Number enquanto cabe exato (|v| ≤ 2^53 − 1) e um BigInt só
+// acima disso, o que só acontece em long e long long. O caso comum continua
+// rápido e cada valor tem uma só forma, então === e os Maps seguem corretos.
+// ═══════════════════════════════════════════════════════════════════════
+const MAIOR_SEGURO = BigInt(Number.MAX_SAFE_INTEGER);
+const LONG_MIN_GRANDE = -(2n ** 63n);
+const BIT_63 = 2n ** 63n;
+
+function normalizaInteiro(b) {
+    return b >= -MAIOR_SEGURO && b <= MAIOR_SEGURO ? Number(b) : b;
+}
+
+const comoBigInt = (v) => (typeof v === 'bigint' ? v : BigInt(v));
+
+// Índices, tamanhos e deslocamentos: só precisam de Number
+const inteiroPequeno = (v) => (typeof v === 'bigint' ? Number(v) : Math.trunc(Number(v)));
+
+// ═══════════════════════════════════════════════════════════════════════
+// NaN com sinal, como no x86-64. Uma operação inválida (0.0/0.0, sqrt(-1),
+// inf − inf...) dá o NaN padrão do processador, que tem o bit de sinal ligado
+// e sai no printf como -nan: o NaN do JavaScript faz esse papel. O NaN
+// positivo (NAN, nan(""), atof("nan"), -(0.0/0.0), fabs) é o objeto abaixo:
+// nas contas ele vale NaN, e cópia, conversão float/double e propagação o mantêm.
+// ═══════════════════════════════════════════════════════════════════════
+const NAN_POSITIVO = Object.freeze({ nanPositivo: true, valueOf() { return NaN; }, toString() { return 'nan'; } });
+
+const ehNaN = (v) => v === NAN_POSITIVO || (typeof v === 'number' && Number.isNaN(v));
+
+// Troca o sinal de um real: o gcc troca só o bit de sinal, inclusive no NaN
+const negaReal = (v) => (v === NAN_POSITIVO ? NaN : (Number.isNaN(v) ? NAN_POSITIVO : -v));
+
+// Valor real de um escalar: BigInt vira o double mais próximo; o NaN positivo continua ele mesmo
+const comoReal = (v) => {
+    if (v === null || v === undefined) return 0;
+    if (typeof v === 'number' || v === NAN_POSITIVO) return v;
+    return Number(v);
+};
+
+// NaN com o sinal pedido
+const nanComSinal = (negativo) => (negativo ? NaN : NAN_POSITIVO);
+
+// Texto de um escalar como o C mostraria (nan, -nan, inf, inteiros grandes sem perda)
+function textoDoEscalar(v) {
+    if (ehNaN(v)) return v === NAN_POSITIVO ? 'nan' : '-nan';
+    if (v === Infinity) return 'inf';
+    if (v === -Infinity) return '-inf';
+    return String(v);
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Bytes de um escalar, como na memória do x86-64 (little-endian).
+// A memória do IFSCee guarda um valor por escalar; fread, fwrite, memset e
+// memcmp calculam os bytes na hora, com estas duas funções.
+// ═══════════════════════════════════════════════════════════════════════
+const visaoBytes = new DataView(new ArrayBuffer(16));
+
+function bytesDoEscalar(valor, tipo) {
+    const t = TypeSystem.limpa(tipo);
+    const tamanho = TypeSystem.getSize(tipo);
+    if (valor === null || valor === undefined) return new Array(tamanho).fill(0); // lixo: aqui, zeros
+    if (t === 'float' || t === 'double') {
+        if (ehNaN(valor)) { // o NaN do IFSCee guarda o sinal à parte
+            const alto = valor === NAN_POSITIVO ? 0x7F : 0xFF;
+            return t === 'float' ? [0, 0, 0xC0, alto] : [0, 0, 0, 0, 0, 0, 0xF8, alto];
+        }
+        if (t === 'float') visaoBytes.setFloat32(0, comoReal(valor), true);
+        else visaoBytes.setFloat64(0, comoReal(valor), true);
+        return Array.from({ length: tamanho }, (_, k) => visaoBytes.getUint8(k));
+    }
+    if (t === 'long double') return bytesDoLongDouble(comoReal(valor));
+    const v = TypeSystem.ehPonteiro(tipo) ? inteiroPequeno(valor) : TypeSystem.cast(valor, t);
+    const bytes = new Array(tamanho);
+    if (tamanho <= 4) {
+        for (let k = 0; k < tamanho; k++) bytes[k] = (v >>> (8 * k)) & 0xFF; // complemento de dois
+        return bytes;
+    }
+    let b = BigInt.asUintN(64, comoBigInt(v));
+    for (let k = 0; k < tamanho; k++) { bytes[k] = Number(b & 0xFFn); b >>= 8n; }
+    return bytes;
+}
+
+function escalarDosBytes(bytes, tipo) {
+    const t = TypeSystem.limpa(tipo);
+    const tamanho = TypeSystem.getSize(tipo);
+    if (t === 'float' || t === 'double') {
+        for (let k = 0; k < tamanho; k++) visaoBytes.setUint8(k, bytes[k] || 0);
+        const v = t === 'float' ? visaoBytes.getFloat32(0, true) : visaoBytes.getFloat64(0, true);
+        return Number.isNaN(v) ? nanComSinal(((bytes[tamanho - 1] || 0) & 0x80) !== 0) : v;
+    }
+    if (t === 'long double') return longDoubleDosBytes(bytes);
+    if (tamanho <= 4) {
+        let v = 0;
+        for (let k = tamanho - 1; k >= 0; k--) v = v * 256 + (bytes[k] || 0);
+        return TypeSystem.ehPonteiro(tipo) ? v : TypeSystem.cast(v, t);
+    }
+    let b = 0n;
+    for (let k = tamanho - 1; k >= 0; k--) b = (b << 8n) | BigInt(bytes[k] || 0);
+    return TypeSystem.ehPonteiro(tipo) ? Number(b) : TypeSystem.cast(b, t);
+}
+
+// long double do gcc em x86-64: 80 bits do x87 (mantissa de 64 bits com o bit
+// inteiro explícito, expoente de 15 bits) e 6 bytes de enchimento
+function bytesDoLongDouble(v) {
+    const bytes = new Array(16).fill(0);
+    let expoente = 0, mantissa = 0n;
+    if (ehNaN(v)) { expoente = 0x7FFF; mantissa = 0xC000000000000000n; }
+    else if (v === Infinity || v === -Infinity) { expoente = 0x7FFF; mantissa = 1n << 63n; }
+    else if (v !== 0) {
+        visaoBytes.setFloat64(0, Math.abs(v));
+        const alto = visaoBytes.getUint32(0), baixo = visaoBytes.getUint32(4);
+        const e = (alto >>> 20) & 0x7FF;
+        const m = (BigInt(alto & 0xFFFFF) << 32n) | BigInt(baixo);
+        if (e === 0) { // subnormal no double: normaliza
+            const bits = m.toString(2).length;
+            mantissa = m << BigInt(64 - bits);
+            expoente = bits - 1 - 1074 + 16383;
+        } else {
+            mantissa = ((1n << 52n) | m) << 11n;
+            expoente = e - 1023 + 16383;
+        }
+    }
+    for (let k = 0; k < 8; k++) bytes[k] = Number((mantissa >> BigInt(8 * k)) & 0xFFn);
+    const sinalExpoente = (temSinalNegativo(v) ? 0x8000 : 0) | expoente;
+    bytes[8] = sinalExpoente & 0xFF;
+    bytes[9] = sinalExpoente >> 8;
+    return bytes;
+}
+
+function longDoubleDosBytes(bytes) {
+    let mantissa = 0n;
+    for (let k = 7; k >= 0; k--) mantissa = (mantissa << 8n) | BigInt(bytes[k] || 0);
+    const sinalExpoente = (bytes[8] || 0) | ((bytes[9] || 0) << 8);
+    const negativo = (sinalExpoente & 0x8000) !== 0;
+    const expoente = sinalExpoente & 0x7FFF;
+    if (expoente === 0x7FFF) {
+        if ((mantissa & ((1n << 63n) - 1n)) === 0n) return negativo ? -Infinity : Infinity;
+        return nanComSinal(negativo);
+    }
+    if (mantissa === 0n) return negativo ? -0 : 0;
+    const v = Number(mantissa) * 2 ** -63 * 2 ** (expoente - 16383);
+    return negativo ? -v : v;
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Texto → número, como strtol, strtoul e strtod da glibc
+// ═══════════════════════════════════════════════════════════════════════
+const LONG_MAX_GRANDE = BIT_63 - 1n;
+const ULONG_MAX_GRANDE = 2n ** 64n - 1n;
+
+// Valor de strtol (ou de strtoul, se semSinal) para um texto já recortado,
+// como "-123" ou "0x1F": acima do limite, strtol satura e strtoul também;
+// um negativo em strtoul dá a volta (strtoul("-1") é ULONG_MAX).
+function converteInteiro(texto, base, semSinal) {
+    let s = String(texto).trim();
+    let negativo = false;
+    if (s[0] === '+' || s[0] === '-') { negativo = s[0] === '-'; s = s.slice(1); }
+    if (base === 16 && /^0[xX]/.test(s)) s = s.slice(2);
+    const rapido = parseInt(s, base);
+    if (Number.isNaN(rapido)) return { valor: 0, estouro: false };
+    let magnitude;
+    if (rapido <= Number.MAX_SAFE_INTEGER) {
+        if (!negativo) return { valor: rapido, estouro: false };
+        if (!semSinal) return { valor: rapido === 0 ? 0 : -rapido, estouro: false };
+        magnitude = BigInt(rapido);
+    } else {
+        // Exato com BigInt, saturando logo acima de 2^64 para não crescer à toa
+        magnitude = 0n;
+        const b = BigInt(base);
+        for (const ch of s) {
+            const d = parseInt(ch, 36);
+            if (Number.isNaN(d) || d >= base) break;
+            magnitude = magnitude * b + BigInt(d);
+            if (magnitude > ULONG_MAX_GRANDE) magnitude = ULONG_MAX_GRANDE + 1n;
+        }
+    }
+    let valor, estouro = false;
+    if (semSinal) {
+        if (magnitude > ULONG_MAX_GRANDE) { valor = ULONG_MAX_GRANDE; estouro = true; }
+        else valor = negativo ? BigInt.asUintN(64, -magnitude) : magnitude;
+    } else if (negativo) {
+        if (magnitude > BIT_63) { valor = LONG_MIN_GRANDE; estouro = true; } else valor = -magnitude;
+    } else if (magnitude > LONG_MAX_GRANDE) {
+        valor = LONG_MAX_GRANDE; estouro = true;
+    } else valor = magnitude;
+    return { valor: normalizaInteiro(valor), estouro };
+}
+
+// strtol e parentes sobre o começo de um texto: { valor, usados, estouro }.
+// Base 0 descobre a base pelo prefixo (0x → 16, 0 → 8). Sem dígitos, usados é 0.
+function strtolPrefixo(s, base, semSinal) {
+    let k = /^\s*[+-]?/.exec(s)[0].length;
+    const sinal = s.slice(0, k).trim();
+    let b = base;
+    if ((b === 0 || b === 16) && /^0[xX][0-9a-fA-F]/.test(s.slice(k))) { b = 16; k += 2; }
+    else if (b === 0) b = s[k] === '0' ? 8 : 10;
+    if (b < 2 || b > 36) return { valor: 0, usados: 0, estouro: false };
+    const inicio = k;
+    while (k < s.length) {
+        const d = parseInt(s[k], 36);
+        if (Number.isNaN(d) || d >= b) break;
+        k++;
+    }
+    if (k === inicio) return { valor: 0, usados: 0, estouro: false };
+    const { valor, estouro } = converteInteiro(sinal + s.slice(inicio, k), b, semSinal);
+    return { valor, usados: k, estouro };
+}
+
+// strtod sobre o começo de um texto: decimal, inf, infinity e nan (com sinal), { valor, usados }
+function strtodPrefixo(s) {
+    const espacos = /^\s*/.exec(s)[0].length;
+    const resto = s.slice(espacos);
+    let m = /^([+-]?)(infinity|inf|nan(?:\([0-9A-Za-z_]*\))?)/i.exec(resto);
+    if (m) {
+        const negativo = m[1] === '-';
+        const valor = /^inf/i.test(m[2]) ? (negativo ? -Infinity : Infinity) : nanComSinal(negativo);
+        return { valor, usados: espacos + m[0].length };
+    }
+    m = /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/.exec(resto);
+    if (m) return { valor: parseFloat(m[0]), usados: espacos + m[0].length };
+    return { valor: 0, usados: 0 };
+}
+
+// Real lido pelo scanf (o texto já tem só o que foi consumido); null se não for número
+function leReal(texto) {
+    if (/^[+-]?inf/i.test(texto)) return { valor: texto[0] === '-' ? -Infinity : Infinity };
+    if (/^[+-]?nan$/i.test(texto)) return { valor: nanComSinal(texto[0] === '-') };
+    if (!/\d/.test(texto)) return null;
+    return { valor: parseFloat(texto) };
+}
+
+// ═══════════════════════════════════════════════════════════════════════
 // Sistema de tipos
 // ═══════════════════════════════════════════════════════════════════════
 
@@ -91,7 +323,12 @@ function divideArredondando(inteiro, corte) {
     return n;
 }
 
-const temSinalNegativo = (v) => v < 0 || Object.is(v, -0);
+// Bit de sinal (signbit): vale também para o NaN, que é negativo quando vem do JavaScript
+const temSinalNegativo = (v) => {
+    if (v === NAN_POSITIVO) return false;
+    if (Number.isNaN(v)) return true;
+    return v < 0 || Object.is(v, -0);
+};
 
 // %f: precisao casas depois da vírgula
 function formataFixo(v, precisao) {
@@ -188,6 +425,9 @@ class TypeSystem {
     static isStruct(t) { return this.ehStruct(t); }
     static isStructPtr(t) { return this.ehPonteiro(t) && this.limpa(t).startsWith('struct '); }
 
+    // Texto de um escalar para a interface: nan, -nan, inf, -inf e inteiros grandes exatos
+    static textoDoValor(v) { return textoDoEscalar(v); }
+
     static ehFloat(t) {
         if (!t || this.ehArray(t) || this.ehPonteiro(t)) return false;
         const l = this.limpa(t);
@@ -279,15 +519,15 @@ class TypeSystem {
         if (this.ehPonteiro(t) || this.ehArray(t)) return typeof valor === 'number' ? valor : (Number(valor) || 0);
         const l = this.limpa(t);
         if (l.startsWith('struct ')) return valor;
-        let v = typeof valor === 'number' ? valor : Number(valor);
-        if (Number.isNaN(v) && !this.ehFloat(l)) return 0;
         switch (l) {
-            case '_Bool': return v !== 0 ? 1 : 0;
-            case 'float': return Math.fround(v);
-            case 'double': case 'long double': return v;
+            case '_Bool': return ehNaN(valor) || Number(valor) !== 0 ? 1 : 0; // NaN != 0, então vale 1
+            case 'float': return valor === NAN_POSITIVO ? valor : Math.fround(comoReal(valor));
+            case 'double': case 'long double': return comoReal(valor);
             case 'void': return null;
         }
-        if (!Number.isFinite(v)) return l.startsWith('unsigned') ? 0 : -2147483648;
+        if (typeof valor === 'bigint') return this.castInteiroGrande(valor, l);
+        let v = typeof valor === 'number' ? valor : Number(valor);
+        if (!Number.isFinite(v)) return this.inteiroIndefinido(v, l);
         v = Math.trunc(v);
         switch (l) {
             case 'char': case 'signed char': return (v << 24) >> 24;
@@ -297,11 +537,45 @@ class TypeSystem {
             case 'int': return v | 0;
             case 'unsigned int': return v >>> 0;
             case 'long': case 'long long':
-                return Math.abs(v) <= Number.MAX_SAFE_INTEGER ? v : Number(BigInt.asIntN(64, BigInt(v)));
+                if (Number.isSafeInteger(v)) return v + 0; // + 0 tira o -0 de Math.trunc(-0.5)
+                // Só um double chega aqui fora da faixa exata, e ele já é inteiro.
+                // Fora dos 64 bits, o cvttsd2si do x86 dá o "inteiro indefinido" (LONG_MIN).
+                if (v >= 2 ** 63 || v < -(2 ** 63)) return LONG_MIN_GRANDE;
+                return BigInt(v);
             case 'unsigned long': case 'unsigned long long':
-                return v >= 0 && v <= Number.MAX_SAFE_INTEGER ? v : Number(BigInt.asUintN(64, BigInt(v)));
+                if (v >= 0 && v <= Number.MAX_SAFE_INTEGER) return v + 0;
+                // Do double, o gcc converte por partes: a partir de 2^64 dá 0; abaixo de −2^63, 2^63
+                if (v >= 2 ** 64) return 0;
+                if (v < -(2 ** 63)) return BIT_63;
+                return normalizaInteiro(BigInt.asUintN(64, BigInt(v)));
         }
         return v;
+    }
+
+    // BigInt para um tipo inteiro: corta os bits como o C (complemento de dois)
+    static castInteiroGrande(b, l) {
+        switch (l) {
+            case 'char': case 'signed char': return Number(BigInt.asIntN(8, b));
+            case 'unsigned char': return Number(BigInt.asUintN(8, b));
+            case 'short': return Number(BigInt.asIntN(16, b));
+            case 'unsigned short': return Number(BigInt.asUintN(16, b));
+            case 'int': return Number(BigInt.asIntN(32, b));
+            case 'unsigned int': return Number(BigInt.asUintN(32, b));
+            case 'long': case 'long long': return normalizaInteiro(BigInt.asIntN(64, b));
+            case 'unsigned long': case 'unsigned long long': return normalizaInteiro(BigInt.asUintN(64, b));
+        }
+        return normalizaInteiro(b);
+    }
+
+    // NaN ou infinito para inteiro: o cvttsd2si do x86 devolve o "inteiro indefinido"
+    // (só o bit de sinal ligado), e os tipos menores ficam com os bits baixos dele
+    static inteiroIndefinido(v, l) {
+        switch (l) {
+            case 'int': return -2147483648;
+            case 'long': case 'long long': return LONG_MIN_GRANDE;
+            case 'unsigned long': case 'unsigned long long': return v === Infinity ? 0 : BIT_63;
+        }
+        return 0;
     }
 
     /**
@@ -494,6 +768,27 @@ class MemoryManager {
         if (TypeSystem.ehStruct(tipo)) {
             const def = TypeSystem.pegaStructDef(TypeSystem.pegaStructName(tipo));
             for (const campo of def.fields) this.percorreEscalares(endereco + campo.offset, campo.tipoCompleto, fn);
+            return;
+        }
+        fn(endereco, tipo);
+    }
+
+    // Como percorreEscalares, mas só os escalares que tocam [de, ate): pula direto
+    // para os elementos certos de um array grande
+    percorreEscalaresEntre(endereco, tipo, de, ate, fn) {
+        if (endereco >= ate || endereco + TypeSystem.getSize(tipo) <= de) return;
+        if (TypeSystem.ehArray(tipo)) {
+            const elem = TypeSystem.elementoDe(tipo);
+            const tamanho = TypeSystem.getSize(elem);
+            const n = TypeSystem.dimsDe(tipo).dims[0];
+            const primeiro = Math.max(0, Math.floor((de - endereco) / tamanho));
+            const ultimo = Math.min(n - 1, Math.floor((ate - 1 - endereco) / tamanho));
+            for (let i = primeiro; i <= ultimo; i++) this.percorreEscalaresEntre(endereco + i * tamanho, elem, de, ate, fn);
+            return;
+        }
+        if (TypeSystem.ehStruct(tipo)) {
+            const def = TypeSystem.pegaStructDef(TypeSystem.pegaStructName(tipo));
+            for (const campo of def.fields) this.percorreEscalaresEntre(endereco + campo.offset, campo.tipoCompleto, de, ate, fn);
             return;
         }
         fn(endereco, tipo);
@@ -844,14 +1139,24 @@ class Environment {
 // Fluxos padrão: valores de FILE * diferentes de NULL e fora da memória do programa
 const FLUXOS = { stdin: 0xF1, stdout: 0xF2, stderr: 0xF3 };
 
+// Funções do math.h que também têm versão float (sqrtf, fabsf, powf...)
+const VERSOES_FLOAT = ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'log10', 'log2', 'sqrt', 'cbrt',
+    'ceil', 'floor', 'fabs', 'round', 'trunc', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'copysign', 'nan'];
+
+// Funções da biblioteca que recebem inteiros de 64 bits exatos (BigInt); as outras recebem Number
+const NATIVAS_COM_64_BITS = new Set(['printf', 'fprintf', 'sprintf', 'snprintf', 'abs', 'labs', 'llabs']);
+
 // Tipo de retorno das funções da biblioteca, para as contas com tipo
 const RETORNOS_NATIVOS = {
     'void *': ['malloc', 'calloc', 'realloc', 'fopen', 'bsearch'],
     'char *': ['strcpy', 'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr', 'strstr', 'gets', 'fgets', 'strdup', 'setlocale', 'strtok'],
-    'unsigned long': ['strlen'],
+    'unsigned long': ['strlen', 'strtoul', 'fread', 'fwrite'],
+    'unsigned long long': ['strtoull'],
     'long': ['atol', 'strtol', 'labs', 'time', 'clock', 'ftell'],
+    'long long': ['atoll', 'strtoll', 'llabs'],
     'double': ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'log10', 'log2', 'sqrt', 'cbrt',
-        'ceil', 'floor', 'fabs', 'round', 'trunc', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'atof', 'strtod', 'difftime'],
+        'ceil', 'floor', 'fabs', 'round', 'trunc', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'atof', 'strtod', 'difftime',
+        'copysign', 'nan'],
     'void': ['free', 'srand', 'exit', 'abort', 'assert', 'perror', 'qsort', 'rewind', 'clearerr'],
 };
 
@@ -885,9 +1190,12 @@ class IFSCeeInterpreter {
             ? { stdout: new TextDecoder(), stderr: new TextDecoder() } : null;
 
         // Arquivos que o programa pode abrir com fopen (os do painel Arquivos): nome → texto
+        // (ou bytes, num Uint8Array ou array, para um arquivo binário)
         if (opcoes.arquivos) {
             const lista = opcoes.arquivos instanceof Map ? [...opcoes.arquivos] : Object.entries(opcoes.arquivos);
-            this.memory.carregaArquivos(lista.map(([nome, conteudo]) => [nome, codificaUtf8(String(conteudo))]));
+            const bytesDe = (conteudo) => (conteudo instanceof Uint8Array || Array.isArray(conteudo)
+                ? Array.from(conteudo, (b) => b & 0xFF) : codificaUtf8(String(conteudo)));
+            this.memory.carregaArquivos(lista.map(([nome, conteudo]) => [nome, bytesDe(conteudo)]));
         }
         this.errno = 0;
 
@@ -973,7 +1281,7 @@ class IFSCeeInterpreter {
         const { nome, modo, escrever, anexar } = meta.arquivo;
         if (!escrever) {
             this.memory.poe(h + 12, 1); // indicador de erro
-            yield* this.avisa(`so-leitura:${nome}`, `[Linha ${no ? no.line : this.lastLine}] ${funcao} tentou escrever em "${nome}", aberto com "${modo}" (só leitura): nada foi gravado e a função devolveu EOF. Para gravar, abra com "w", "a" ou "r+".`);
+            yield* this.avisa(`so-leitura:${nome}`, `[Linha ${no ? no.line : this.lastLine}] ${funcao} tentou escrever em "${nome}", aberto com "${modo}" (só leitura): nada foi gravado e a função devolveu ${funcao === 'fwrite' ? '0' : 'EOF'}. Para gravar, abra com "w", "a" ou "r+".`);
             return false;
         }
         let pos = anexar ? (this.memory.arquivos.get(nome) || []).length : this.posicaoDoArquivo(h);
@@ -1023,6 +1331,15 @@ class IFSCeeInterpreter {
                 self.memory.poe(h, p + 1);
                 return dados()[p];
             },
+            // Vários bytes de uma vez (fread): a posição anda uma vez só
+            *leVarios(n) {
+                if (!(yield* podeLer())) return [];
+                const p = self.posicaoDoArquivo(h);
+                const lidos = dados().slice(p, p + n);
+                if (lidos.length > 0) self.memory.poe(h, p + lidos.length);
+                if (lidos.length < n) chegouAoFim();
+                return lidos;
+            },
             consumidos() { return self.posicaoDoArquivo(h); },
         };
     }
@@ -1049,6 +1366,11 @@ class IFSCeeInterpreter {
         return {
             *espia() { return (yield* self.garanteEntrada()) ? self.entrada[self.posEntrada] : -1; },
             *le() { return (yield* self.garanteEntrada()) ? self.entrada[self.posEntrada++] : -1; },
+            *leVarios(n) {
+                const lidos = [];
+                while (lidos.length < n && (yield* self.garanteEntrada())) lidos.push(self.entrada[self.posEntrada++]);
+                return lidos;
+            },
             consumidos() { return self.posEntrada; },
         };
     }
@@ -1118,14 +1440,26 @@ class IFSCeeInterpreter {
             INT_MAX: 2147483647, INT_MIN: -2147483648, UINT_MAX: 4294967295,
             CHAR_MAX: 127, CHAR_MIN: -128, UCHAR_MAX: 255, SCHAR_MAX: 127, SCHAR_MIN: -128, CHAR_BIT: 8,
             SHRT_MAX: 32767, SHRT_MIN: -32768, USHRT_MAX: 65535,
-            LONG_MAX: 9223372036854775807, LONG_MIN: -9223372036854775808,
             LC_CTYPE: 0, LC_NUMERIC: 1, LC_TIME: 2, LC_COLLATE: 3, LC_MONETARY: 4, LC_MESSAGES: 5, LC_ALL: 6,
-            CLOCKS_PER_SEC: 1000000, BUFSIZ: 8192,
+            BUFSIZ: 8192,
             SEEK_SET: 0, SEEK_CUR: 1, SEEK_END: 2, FOPEN_MAX: 16, FILENAME_MAX: 4096,
         };
-        for (const [nome, valor] of Object.entries(constantes)) this.registraConstante(nome, valor, nome === 'UINT_MAX' ? 'unsigned int' : (nome.startsWith('LONG') || nome === 'CLOCKS_PER_SEC' ? 'long' : 'int'));
+        for (const [nome, valor] of Object.entries(constantes)) this.registraConstante(nome, valor, nome === 'UINT_MAX' ? 'unsigned int' : 'int');
+        // Limites de 64 bits: exatos, com BigInt
+        this.registraConstante('CLOCKS_PER_SEC', 1000000, 'long');
+        this.registraConstante('LONG_MAX', LONG_MAX_GRANDE, 'long');
+        this.registraConstante('LONG_MIN', LONG_MIN_GRANDE, 'long');
+        this.registraConstante('ULONG_MAX', ULONG_MAX_GRANDE, 'unsigned long');
+        this.registraConstante('LLONG_MAX', LONG_MAX_GRANDE, 'long long');
+        this.registraConstante('LLONG_MIN', LONG_MIN_GRANDE, 'long long');
+        this.registraConstante('ULLONG_MAX', ULONG_MAX_GRANDE, 'unsigned long long');
+        this.registraConstante('SIZE_MAX', ULONG_MAX_GRANDE, 'unsigned long');
         this.registraConstante('M_PI', Math.PI, 'double');
         this.registraConstante('M_E', Math.E, 'double');
+        // NAN e INFINITY são float no math.h; HUGE_VAL é double
+        this.registraConstante('NAN', NAN_POSITIVO, 'float');
+        this.registraConstante('INFINITY', Infinity, 'float');
+        this.registraConstante('HUGE_VAL', Infinity, 'double');
         this.registraConstante('stdin', FLUXOS.stdin, 'void *');
         this.registraConstante('stdout', FLUXOS.stdout, 'void *');
         this.registraConstante('stderr', FLUXOS.stderr, 'void *');
@@ -1181,35 +1515,39 @@ class IFSCeeInterpreter {
             return null;
         });
 
-        const leInteiro = (s) => { const m = s.trim().match(/^[+-]?\d+/); return m ? parseInt(m[0], 10) : 0; };
-        nativa('atoi', function* (args) { return TypeSystem.cast(leInteiro(texto(args[0])), 'int'); });
-        nativa('atol', function* (args) { return leInteiro(texto(args[0])); });
-        nativa('atof', function* (args) { return parseFloat(texto(args[0]).trim()) || 0; });
+        // atoi e atol são strtol(s, NULL, 10); atoi corta o resultado para int
+        nativa('atoi', function* (args) { return TypeSystem.cast(strtolPrefixo(texto(args[0]), 10, false).valor, 'int'); });
+        nativa('atol', function* (args) { return strtolPrefixo(texto(args[0]), 10, false).valor; });
+        nativa('atoll', function* (args) { return strtolPrefixo(texto(args[0]), 10, false).valor; });
+        nativa('atof', function* (args) { return strtodPrefixo(texto(args[0])).valor; });
 
-        nativa('strtol', function* (args, i) {
+        const strtol = (semSinal, tipo) => function* (args, i) {
             const s = texto(args[0]);
-            const base = args[2] || 10;
-            const m = s.match(/^\s*[+-]?(0[xX])?[0-9a-zA-Z]+/);
-            let valor = 0, usados = 0;
-            if (m) {
-                let digitos = m[0].trim();
-                if (base === 16 || base === 0) digitos = digitos.replace(/^([+-]?)0[xX]/, '$1');
-                valor = parseInt(digitos, base || 10);
-                if (Number.isNaN(valor)) valor = 0; else usados = m[0].length;
-            }
+            const { valor, usados, estouro } = strtolPrefixo(s, inteiroPequeno(args[2] || 0), semSinal);
+            if (estouro) i.errno = 34; // ERANGE
+            // endptr aponta para o primeiro caractere não usado (em bytes do texto)
+            if (args[1]) i.memory.write(args[1], args[0] + usados);
+            return TypeSystem.cast(valor, tipo);
+        };
+        nativa('strtol', strtol(false, 'long'));
+        nativa('strtoll', strtol(false, 'long long'));
+        nativa('strtoul', strtol(true, 'unsigned long'));
+        nativa('strtoull', strtol(true, 'unsigned long long'));
+
+        nativa('strtod', function* (args, i) {
+            const { valor, usados } = strtodPrefixo(texto(args[0]));
             if (args[1]) i.memory.write(args[1], args[0] + usados);
             return valor;
         });
 
-        nativa('strtod', function* (args, i) {
-            const s = texto(args[0]);
-            const m = s.match(/^\s*[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?/);
-            if (args[1]) i.memory.write(args[1], args[0] + (m ? m[0].length : 0));
-            return m ? parseFloat(m[0]) : 0;
-        });
-
-        nativa('abs', function* (args) { return TypeSystem.cast(Math.abs(args[0] || 0), 'int'); });
-        nativa('labs', function* (args) { return Math.abs(args[0] || 0); });
+        // abs(INT_MIN) e labs(LONG_MIN) dão o próprio mínimo, como no x86
+        const absoluto = (tipo) => function* (args) {
+            const v = TypeSystem.cast(args[0] || 0, tipo);
+            return TypeSystem.cast(v < 0 ? -v : v, tipo);
+        };
+        nativa('abs', absoluto('int'));
+        nativa('labs', absoluto('long'));
+        nativa('llabs', absoluto('long long'));
 
         nativa('rand', function* () { return self.proximoRand(); });
         nativa('srand', function* (args) { self.semeiaRand(args[0] || 0); return null; });
@@ -1318,7 +1656,7 @@ class IFSCeeInterpreter {
             };
             if (!partes || (partes[2] && partes[4])) return yield* falha(22, `fopen-modo:${modo}`, 'o modo precisa ser "r", "w" ou "a", com "+" e "b" opcionais (por exemplo, "r+" ou "wb").');
             if (nome === '') return yield* falha(2, 'fopen-vazio', 'o nome do arquivo está vazio.');
-            if (/[\/\\]/.test(nome)) return yield* falha(2, `fopen-pasta:${nome}`, 'o IFSCee não tem pastas; use só o nome do arquivo, como "dados.txt", e salve-o no painel Arquivos.');
+            if (/[/\\]/.test(nome)) return yield* falha(2, `fopen-pasta:${nome}`, 'o IFSCee não tem pastas; use só o nome do arquivo, como "dados.txt", e salve-o no painel Arquivos.');
             const base = partes[1];
             const mais = partes[3] === '+';
             const existe = i.memory.arquivos.has(nome);
@@ -1432,7 +1770,7 @@ class IFSCeeInterpreter {
             const velho = nomeDeArquivo(texto(args[0]));
             const novo = nomeDeArquivo(texto(args[1]));
             if (!i.memory.arquivos.has(velho)) { i.errno = 2; return -1; }
-            if (/[\/\\]/.test(novo) || novo === '') { i.errno = 2; return -1; }
+            if (/[/\\]/.test(novo) || novo === '') { i.errno = 2; return -1; }
             if (velho === novo) return 0;
             const conteudo = i.memory.arquivos.get(velho).slice();
             i.memory.tocaArquivo(velho);
@@ -1443,9 +1781,30 @@ class IFSCeeInterpreter {
             return 0;
         });
 
-        for (const nome of ['fread', 'fwrite', 'tmpfile', 'freopen', 'setvbuf']) {
+        // fwrite e fread: os bytes do objeto na memória, como o gcc os guarda (little-endian)
+        nativa('fwrite', function* (args, i, no) {
+            const tamanho = inteiroPequeno(args[1] || 0), quantos = inteiroPequeno(args[2] || 0);
+            const h = args[3];
+            if (!(tamanho > 0 && quantos > 0)) return 0;
+            if (h !== FLUXOS.stdout && h !== FLUXOS.stderr && h !== FLUXOS.stdin) i.arquivoDe(h, 'fwrite', no);
+            const bytes = i.bytesDaMemoria(args[0], tamanho * quantos, 'fwrite', no);
+            return (yield* i.escreveEm(h, bytesParaBinario(bytes), 'fwrite', no)) ? quantos : 0;
+        });
+
+        nativa('fread', function* (args, i, no) {
+            const tamanho = inteiroPequeno(args[1] || 0), quantos = inteiroPequeno(args[2] || 0);
+            if (!(tamanho > 0 && quantos > 0)) return 0;
+            const fonte = fonteDe(i, args[3], 'fread', no);
+            i.objetoDoIntervalo(args[0], tamanho * quantos, 'fread', no); // o destino cabe?
+            const bytes = yield* fonte.leVarios(tamanho * quantos);
+            i.gravaBytesNaMemoria(args[0], bytes, 'fread', no);
+            yield i.eventoMemoria();
+            return Math.floor(bytes.length / tamanho); // só os itens completos contam
+        });
+
+        for (const nome of ['tmpfile', 'freopen', 'setvbuf']) {
             nativa(nome, function* (args, i, no) {
-                throw new Error(`[Linha ${no ? no.line : i.lastLine}] ${nome}() ainda não é suportado pelo IFSCee. Para arquivos de texto, use fprintf, fscanf, fgets e fputs.`);
+                throw new Error(`[Linha ${no ? no.line : i.lastLine}] ${nome}() ainda não é suportado pelo IFSCee. Abra os arquivos com fopen e feche com fclose.`);
             });
         }
 
@@ -1580,32 +1939,20 @@ class IFSCeeInterpreter {
             return args[0];
         });
 
-        nativa('memset', function* (args, i) {
-            const endereco = args[0], n = args[2] || 0;
-            const byte = Math.trunc(args[1]) & 0xFF;
-            for (let k = 0; k < n; k++) {
-                if (!i.memory.existe(endereco + k)) continue;
-                const tipo = i.tipoDoEscalarEm(endereco + k);
-                if (!tipo && i.memory.blocoHeapAtivoEm(endereco + k) && i.memory.allocations.get(i.memory.blocoHeapAtivoEm(endereco + k).inicio).tipado) continue;
-                let valor = byte;
-                if (tipo && !TypeSystem.ehChar(tipo) && byte !== 0) {
-                    let v = 0;
-                    for (let r = 0; r < Math.min(TypeSystem.getSize(tipo), 4); r++) v = (v << 8) | byte;
-                    valor = TypeSystem.cast(v, tipo);
-                } else {
-                    valor = TypeSystem.cast(byte, tipo && TypeSystem.ehChar(tipo) ? tipo : 'char');
-                }
-                i.memory.write(endereco + k, valor);
-            }
-            return endereco;
+        // memset e memcmp trabalham com os bytes de verdade: memset(v, -1, ...) num int dá -1,
+        // e num double dá NaN, como no gcc
+        nativa('memset', function* (args, i, no) {
+            const n = inteiroPequeno(args[2] || 0);
+            if (n > 0) i.gravaBytesNaMemoria(args[0], new Array(n).fill(TypeSystem.cast(args[1] || 0, 'unsigned char')), 'memset', no);
+            return args[0];
         });
 
-        nativa('memcmp', function* (args, i) {
-            for (let k = 0; k < (args[2] || 0); k++) {
-                const a = (i.memory.ram.get(args[0] + k) || 0) & 0xFF;
-                const b = (i.memory.ram.get(args[1] + k) || 0) & 0xFF;
-                if (a !== b) return a < b ? -1 : 1;
-            }
+        // Devolve a diferença entre os primeiros bytes diferentes, como a glibc
+        nativa('memcmp', function* (args, i, no) {
+            const n = inteiroPequeno(args[2] || 0);
+            if (n <= 0) return 0;
+            const a = i.bytesDaMemoria(args[0], n, 'memcmp', no), b = i.bytesDaMemoria(args[1], n, 'memcmp', no);
+            for (let k = 0; k < n; k++) if (a[k] !== b[k]) return a[k] - b[k];
             return 0;
         });
 
@@ -1682,22 +2029,80 @@ class IFSCeeInterpreter {
             exp: Math.exp, log: Math.log, log10: Math.log10, log2: Math.log2, sqrt: Math.sqrt, cbrt: Math.cbrt,
             ceil: Math.ceil, floor: Math.floor, fabs: Math.abs, round: arredonda, trunc: Math.trunc,
         };
-        // 'x || 0' trocaria NaN por 0: fabs(sqrt(-1)) daria 0 em vez de nan
-        const real = (v) => (v === null || v === undefined ? 0 : Number(v));
-        for (const [nome, fn] of Object.entries(umArgumento)) nativa(nome, function* (args) { return fn(real(args[0])); });
-        nativa('pow', function* (args) { return Math.pow(real(args[0]), real(args[1])); });
-        nativa('atan2', function* (args) { return Math.atan2(real(args[0]), real(args[1])); });
-        nativa('fmod', function* (args) { return real(args[0]) % real(args[1]); });
-        nativa('hypot', function* (args) { return Math.hypot(real(args[0]), real(args[1])); });
-        // fmin e fmax ignoram um NaN e devolvem o outro valor, como no C99
+        // NaN, como na glibc em x86-64: a função devolve o NaN que recebeu, com o sinal dele;
+        // uma entrada inválida (sqrt(-1), log(-1), sin(inf)...) dá o NaN padrão, negativo,
+        // menos em asin, acos e log10, que devolvem o NaN positivo.
+        const NAN_POSITIVO_NA_ENTRADA_INVALIDA = new Set(['asin', 'acos', 'log10']);
+        for (const [nome, fn] of Object.entries(umArgumento)) {
+            nativa(nome, function* (args) {
+                const x = comoReal(args[0]);
+                if (nome === 'fabs') return ehNaN(x) ? NAN_POSITIVO : Math.abs(x); // fabs só apaga o bit de sinal
+                if (ehNaN(x)) return x;
+                const v = fn(x);
+                return Number.isNaN(v) && NAN_POSITIVO_NA_ENTRADA_INVALIDA.has(nome) ? NAN_POSITIVO : v;
+            });
+        }
+        // Com dois argumentos, fica o primeiro NaN (atan2 da glibc soma x + y, então olha x antes)
+        const primeiroNaN = (...valores) => valores.find(ehNaN);
+        const doisReais = (fn, ordem = (x, y) => [x, y]) => function* (args) {
+            const x = comoReal(args[0]), y = comoReal(args[1]);
+            const nan = primeiroNaN(...ordem(x, y));
+            return nan !== undefined ? nan : fn(x, y);
+        };
+        nativa('pow', function* (args) {
+            const x = comoReal(args[0]), y = comoReal(args[1]);
+            // pow(x, ±0) e pow(1, y) valem 1 até com NaN; pow(-1, ±inf) também (o JavaScript dá NaN)
+            if (y === 0 || x === 1 || (x === -1 && Math.abs(y) === Infinity)) return 1;
+            const nan = primeiroNaN(x, y);
+            return nan !== undefined ? nan : Math.pow(x, y);
+        });
+        nativa('atan2', doisReais((y, x) => Math.atan2(y, x), (y, x) => [x, y]));
+        nativa('fmod', doisReais((x, y) => x % y));
+        nativa('hypot', function* (args) {
+            const x = comoReal(args[0]), y = comoReal(args[1]);
+            if (Math.abs(x) === Infinity || Math.abs(y) === Infinity) return Infinity; // até com NaN
+            const nan = primeiroNaN(x, y);
+            return nan !== undefined ? nan : Math.hypot(x, y);
+        });
+        // fmin e fmax ignoram um NaN e devolvem o outro valor, como no C99; com dois NaN, o primeiro
         const semNaN = (fn) => function* (args) {
-            const a = real(args[0]), b = real(args[1]);
-            if (Number.isNaN(a)) return b;
-            if (Number.isNaN(b)) return a;
+            const a = comoReal(args[0]), b = comoReal(args[1]);
+            if (ehNaN(a)) return ehNaN(b) ? a : b;
+            if (ehNaN(b)) return a;
             return fn(a, b);
         };
         nativa('fmin', semNaN(Math.min));
         nativa('fmax', semNaN(Math.max));
+
+        // Classificação (macros do math.h): os valores são os que o gcc devolve
+        nativa('isnan', function* (args) { return ehNaN(comoReal(args[0])) ? 1 : 0; });
+        nativa('isinf', function* (args) {
+            const x = comoReal(args[0]);
+            return x === Infinity ? 1 : (x === -Infinity ? -1 : 0);
+        });
+        nativa('isfinite', function* (args) { return Number.isFinite(comoReal(args[0])) ? 1 : 0; });
+        // signbit de um float devolve o bit no lugar dele (INT_MIN); de um double, 1
+        nativa('signbit', function* (args, i, no, env) {
+            if (!temSinalNegativo(comoReal(args[0]))) return 0;
+            let tipo = 'double';
+            try { if (no && env && no.arguments[0]) tipo = TypeSystem.limpa(i.tipoDe(no.arguments[0], env)); } catch (e) { /* tipo desconhecido: double */ }
+            return tipo === 'float' ? -2147483648 : 1;
+        });
+        nativa('copysign', function* (args) {
+            const x = comoReal(args[0]);
+            const negativo = temSinalNegativo(comoReal(args[1]));
+            if (ehNaN(x)) return nanComSinal(negativo);
+            return negativo ? -Math.abs(x) : Math.abs(x);
+        });
+        nativa('nan', function* () { return NAN_POSITIVO; });
+
+        // Versões float (sqrtf, powf...): a conta em double arredondada para float
+        for (const nome of VERSOES_FLOAT) {
+            const dupla = this.escopoNativo.symbols.get(nome).execute;
+            this.registraNativa(`${nome}f`, function* (args, i, no, env) {
+                return TypeSystem.cast(yield* dupla(args, i, no, env), 'float');
+            }, 'float');
+        }
 
         // ─── ctype.h ──────────────────────────────────────────────────
         const classe = (fn) => function* (args) { return fn(Math.trunc(args[0] || 0)) ? 1 : 0; };
@@ -1748,6 +2153,69 @@ class IFSCeeInterpreter {
     }
 
     // ═══════════════════════════════════════════════════════════════════
+    // Bytes da memória (fread, fwrite, memset, memcmp)
+    // ═══════════════════════════════════════════════════════════════════
+
+    // Objeto vivo que contém [endereco, endereco + n), ou o erro que o aluno precisa ver
+    objetoDoIntervalo(endereco, n, funcao, no) {
+        const linha = no ? no.line : this.lastLine;
+        if (!endereco) throw new Error(`[Linha ${linha}] ⚠️ NULL POINTER DEREFERENCE: ${funcao} recebeu um ponteiro nulo.`);
+        const dono = this.memory.alocacaoQueContem(endereco);
+        if (!dono || dono.meta.active === false) {
+            throw new Error(`[Linha ${linha}] ⚠️ SEGMENTATION FAULT: ${funcao} usou o endereço ${endereco}, que não pertence a nenhuma variável viva.\n${this.memory.getAllocationInfo(endereco)}`);
+        }
+        const tamanho = dono.meta.tamanhoTotal || dono.meta.byteSize || 1;
+        if (endereco + n > dono.inicio + tamanho) {
+            const onde = endereco > dono.inicio ? `${dono.meta.name} + ${endereco - dono.inicio}` : dono.meta.name;
+            throw new Error(`[Linha ${linha}] ⚠️ ESTOURO DE MEMÓRIA: ${funcao} usaria ${n} bytes a partir de ${onde}, mas ${dono.meta.name} tem ${tamanho} bytes.\n💡 Confira o tamanho de cada item (sizeof) e a quantidade de itens.`);
+        }
+        return { inicio: dono.inicio, meta: dono.meta, tipo: dono.meta.tipoCompleto || dono.meta.type };
+    }
+
+    // Valor guardado num escalar; o que nunca foi escrito num bloco do calloc vale 0
+    valorBruto(endereco, meta) {
+        if (this.memory.ram.has(endereco)) return this.memory.ram.get(endereco);
+        return meta.region === 'HEAP' && meta.zerado ? 0 : null;
+    }
+
+    // Bytes de [endereco, endereco + n), escalar por escalar (little-endian).
+    // O enchimento das structs e o que nunca recebeu valor saem como 0.
+    bytesDaMemoria(endereco, n, funcao, no) {
+        const bytes = new Array(Math.max(n, 0)).fill(0);
+        if (n <= 0) return bytes;
+        const { inicio, meta, tipo } = this.objetoDoIntervalo(endereco, n, funcao, no);
+        this.memory.percorreEscalaresEntre(inicio, tipo, endereco, endereco + n, (e, t) => {
+            const b = bytesDoEscalar(this.valorBruto(e, meta), t);
+            for (let k = 0; k < b.length; k++) {
+                const i = e + k - endereco;
+                if (i >= 0 && i < n) bytes[i] = b[k];
+            }
+        });
+        return bytes;
+    }
+
+    // Grava bytes a partir de endereco: cada escalar tocado é refeito a partir dos seus bytes
+    gravaBytesNaMemoria(endereco, bytes, funcao, no) {
+        const n = bytes.length;
+        if (n === 0) return;
+        const { inicio, meta, tipo } = this.objetoDoIntervalo(endereco, n, funcao, no);
+        this.memory.percorreEscalaresEntre(inicio, tipo, endereco, endereco + n, (e, t) => {
+            const tamanho = TypeSystem.getSize(t);
+            let doEscalar;
+            if (e >= endereco && e + tamanho <= endereco + n) {
+                doEscalar = bytes.slice(e - endereco, e - endereco + tamanho);
+            } else { // só uma parte do escalar muda
+                doEscalar = bytesDoEscalar(this.valorBruto(e, meta), t);
+                for (let k = 0; k < tamanho; k++) {
+                    const i = e + k - endereco;
+                    if (i >= 0 && i < n) doEscalar[k] = bytes[i];
+                }
+            }
+            this.memory.write(e, escalarDosBytes(doEscalar, t));
+        });
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
     // printf: devolve os bytes como texto binário
     // ═══════════════════════════════════════════════════════════════════
 
@@ -1767,7 +2235,7 @@ class IFSCeeInterpreter {
 
             let largura = 0;
             if (formato[j] === '*') {
-                largura = Math.trunc(args[argIndex++] || 0); j++;
+                largura = TypeSystem.cast(args[argIndex++] || 0, 'int'); j++;
                 if (largura < 0) { flags += '-'; largura = -largura; }
             } else {
                 while (formato[j] >= '0' && formato[j] <= '9') largura = largura * 10 + (formato.charCodeAt(j++) - 48);
@@ -1776,7 +2244,7 @@ class IFSCeeInterpreter {
             let precisao = -1;
             if (formato[j] === '.') {
                 j++;
-                if (formato[j] === '*') { precisao = Math.trunc(args[argIndex++] || 0); j++; }
+                if (formato[j] === '*') { precisao = TypeSystem.cast(args[argIndex++] || 0, 'int'); j++; }
                 else {
                     precisao = 0;
                     while (formato[j] >= '0' && formato[j] <= '9') precisao = precisao * 10 + (formato.charCodeAt(j++) - 48);
@@ -1793,23 +2261,24 @@ class IFSCeeInterpreter {
 
             switch (especificador) {
                 case 'd': case 'i': {
-                    let v = Math.trunc(Number(valor));
-                    if (comprimento === 'hh') v = TypeSystem.cast(v, 'signed char');
-                    else if (comprimento === 'h') v = TypeSystem.cast(v, 'short');
-                    else if (!comprimento.includes('l') && !comprimento.includes('j') && !comprimento.includes('z') && !comprimento.includes('q')) v = TypeSystem.cast(v, 'int');
-                    texto = this.formataInteiro(Math.abs(v).toString(), precisao);
+                    let tipo = 'int';
+                    if (comprimento === 'hh') tipo = 'signed char';
+                    else if (comprimento === 'h') tipo = 'short';
+                    else if (/[ljzqt]/.test(comprimento)) tipo = 'long';
+                    // Um double aqui é erro de formato; o IFSCee usa a parte inteira (o gcc imprime lixo)
+                    const v = TypeSystem.cast(ehNaN(valor) ? 0 : valor, tipo);
+                    texto = this.formataInteiro((v < 0 ? -v : v).toString(), precisao);
                     if (v < 0) texto = '-' + texto;
                     else if (flags.includes('+')) texto = '+' + texto;
                     else if (flags.includes(' ')) texto = ' ' + texto;
                     ehNumero = true; argIndex++; break;
                 }
                 case 'u': case 'o': case 'x': case 'X': {
-                    let v = Math.trunc(Number(valor));
                     let tipo = 'unsigned int';
                     if (comprimento === 'hh') tipo = 'unsigned char';
                     else if (comprimento === 'h') tipo = 'unsigned short';
                     else if (comprimento) tipo = 'unsigned long';
-                    const big = tipo === 'unsigned long' ? BigInt.asUintN(64, BigInt(v)) : BigInt(TypeSystem.cast(v, tipo));
+                    const big = BigInt(TypeSystem.cast(ehNaN(valor) ? 0 : valor, tipo));
                     const base = especificador === 'u' ? 10 : (especificador === 'o' ? 8 : 16);
                     let digitos = big.toString(base);
                     if (especificador === 'X') digitos = digitos.toUpperCase();
@@ -1822,26 +2291,32 @@ class IFSCeeInterpreter {
                     ehNumero = true; argIndex++; break;
                 }
                 case 'f': case 'F': {
-                    const v = Number(valor);
+                    const v = comoReal(valor);
                     texto = Number.isFinite(v) ? formataFixo(v, precisao >= 0 ? precisao : 6) : this.naoFinito(v, especificador === 'F');
                     if (flags.includes('#') && precisao === 0 && Number.isFinite(v)) texto += '.';
-                    texto = this.sinalDeFlutuante(texto, v, flags);
+                    texto = this.sinalDeFlutuante(texto, flags);
                     ehNumero = Number.isFinite(v); argIndex++; break;
                 }
                 case 'e': case 'E': {
-                    const v = Number(valor);
+                    const v = comoReal(valor);
                     texto = this.formataExpoente(v, precisao >= 0 ? precisao : 6, especificador === 'E', flags.includes('#'));
-                    texto = this.sinalDeFlutuante(texto, v, flags);
+                    texto = this.sinalDeFlutuante(texto, flags);
                     ehNumero = Number.isFinite(v); argIndex++; break;
                 }
                 case 'g': case 'G': {
-                    const v = Number(valor);
+                    const v = comoReal(valor);
                     texto = this.formataG(v, precisao, especificador === 'G', flags.includes('#'));
-                    texto = this.sinalDeFlutuante(texto, v, flags);
+                    texto = this.sinalDeFlutuante(texto, flags);
+                    ehNumero = Number.isFinite(v); argIndex++; break;
+                }
+                case 'a': case 'A': {
+                    const v = comoReal(valor);
+                    texto = this.formataHexadecimal(v, precisao, especificador === 'A', flags.includes('#'));
+                    texto = this.sinalDeFlutuante(texto, flags);
                     ehNumero = Number.isFinite(v); argIndex++; break;
                 }
                 case 'c': {
-                    texto = String.fromCharCode(Math.trunc(Number(valor)) & 0xFF);
+                    texto = String.fromCharCode(TypeSystem.cast(ehNaN(valor) ? 0 : valor, 'unsigned char'));
                     argIndex++; break;
                 }
                 case 's': {
@@ -1937,13 +2412,15 @@ class IFSCeeInterpreter {
         return precisao > digitos.length ? digitos.padStart(precisao, '0') : digitos;
     }
 
+    // nan, -nan, inf e -inf, como a glibc (o NaN padrão do x86 tem o bit de sinal ligado)
     naoFinito(v, maiusculo) {
-        const t = Number.isNaN(v) ? 'nan' : (v < 0 ? '-inf' : 'inf');
+        const t = textoDoEscalar(v);
         return maiusculo ? t.toUpperCase() : t;
     }
 
-    sinalDeFlutuante(texto, v, flags) {
-        if (texto[0] === '-' || Number.isNaN(v)) return texto;
+    // Flags + e espaço: valem também para nan e inf ("+nan", " inf")
+    sinalDeFlutuante(texto, flags) {
+        if (texto[0] === '-') return texto;
         if (flags.includes('+')) return '+' + texto;
         if (flags.includes(' ')) return ' ' + texto;
         return texto;
@@ -1955,6 +2432,36 @@ class IFSCeeInterpreter {
         const { digitos, expoente } = cientificaExata(v, precisao + 1);
         const mantissa = digitos[0] + (precisao > 0 || alternativo ? '.' : '') + digitos.slice(1);
         const t = `${temSinalNegativo(v) ? '-' : ''}${mantissa}e${expoente < 0 ? '-' : '+'}${String(Math.abs(expoente)).padStart(2, '0')}`;
+        return maiusculo ? t.toUpperCase() : t;
+    }
+
+    // %a: mantissa em hexadecimal e expoente de 2, como a glibc (3.0 → 0x1.8p+1)
+    formataHexadecimal(v, precisao, maiusculo, alternativo) {
+        if (!Number.isFinite(v)) return this.naoFinito(v, maiusculo);
+        visaoDouble.setFloat64(0, v);
+        const alto = visaoDouble.getUint32(0), baixo = visaoDouble.getUint32(4);
+        const expoenteBruto = (alto >>> 20) & 0x7FF;
+        let mantissa = (BigInt(alto & 0xFFFFF) << 32n) | BigInt(baixo); // 52 bits = 13 dígitos
+        let inteiro = expoenteBruto === 0 ? 0n : 1n;                     // subnormal: 0x0.xxx
+        const expoente = expoenteBruto === 0 ? (mantissa === 0n ? 0 : -1022) : expoenteBruto - 1023;
+        let digitos = 13;
+        if (precisao >= 0 && precisao < 13) {
+            // Arredonda para 'precisao' dígitos, empate para o par; 0x1.f → 0x2 não renormaliza
+            const corte = BigInt((13 - precisao) * 4);
+            let q = ((inteiro << 52n) | mantissa) >> corte;
+            const resto = ((inteiro << 52n) | mantissa) & ((1n << corte) - 1n);
+            const meio = 1n << (corte - 1n);
+            if (resto > meio || (resto === meio && (q & 1n) === 1n)) q += 1n;
+            const bits = BigInt(precisao * 4);
+            inteiro = q >> bits;
+            mantissa = q & ((1n << bits) - 1n);
+            digitos = precisao;
+        }
+        let hex = digitos > 0 ? mantissa.toString(16).padStart(digitos, '0') : '';
+        if (precisao < 0) hex = hex.replace(/0+$/, '');
+        else if (precisao > 13) hex = hex.padEnd(precisao, '0');
+        const ponto = hex || alternativo ? '.' : '';
+        const t = `${temSinalNegativo(v) ? '-' : ''}0x${inteiro.toString(16)}${ponto}${hex}p${expoente < 0 ? '-' : '+'}${Math.abs(expoente)}`;
         return maiusculo ? t.toUpperCase() : t;
     }
 
@@ -2043,13 +2550,14 @@ class IFSCeeInterpreter {
                 const antes = texto.length;
                 while (texto.length < limite && ehDigito(b)) yield* pega();
                 if (texto.length === antes && !/0$/.test(texto)) return atribuidos;
-                const digitos = texto.replace(/^([+-]?)0[xX]/, '$1');
-                const v = parseInt(digitos, base) || 0;
                 if (!suprime) {
-                    let tipo = conv === 'd' || conv === 'i' ? 'int' : 'unsigned int';
-                    if (comprimento === 'hh') tipo = tipo === 'int' ? 'signed char' : 'unsigned char';
-                    else if (comprimento === 'h') tipo = tipo === 'int' ? 'short' : 'unsigned short';
-                    else if (comprimento) tipo = tipo === 'int' ? 'long' : 'unsigned long';
+                    const comSinal = conv === 'd' || conv === 'i';
+                    let tipo = comSinal ? 'int' : 'unsigned int';
+                    if (comprimento === 'hh') tipo = comSinal ? 'signed char' : 'unsigned char';
+                    else if (comprimento === 'h') tipo = comSinal ? 'short' : 'unsigned short';
+                    else if (comprimento) tipo = comSinal ? 'long' : 'unsigned long';
+                    // A glibc converte com strtol (ou strtoul) e depois corta para o tipo do destino
+                    const v = converteInteiro(texto, base, !comSinal).valor;
                     this.memory.write(destino(), TypeSystem.cast(v, tipo));
                     atribuidos++;
                 }
@@ -2058,15 +2566,18 @@ class IFSCeeInterpreter {
 
             if ('fFeEgGaA'.includes(conv)) {
                 let texto = '';
-                const prefixoValido = (s) => /^[+-]?\.?$/.test(s) || /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d*)?$/.test(s);
+                // Número decimal, ou nan / inf / infinity em qualquer caixa, como no strtod
+                const prefixoValido = (s) => /^[+-]?\.?$/.test(s) || /^[+-]?(\d+\.?\d*|\.\d+)([eE][+-]?\d*)?$/.test(s)
+                    || /^[+-]?(n|na|nan|i|in|inf|infi|infin|infini|infinit|infinity)$/i.test(s);
                 while (b !== -1 && texto.length < limite && prefixoValido(texto + String.fromCharCode(b))) {
                     texto += String.fromCharCode(yield* fonte.le());
                     b = yield* fonte.espia();
                 }
-                if (!/\d/.test(texto)) return atribuidos;
+                const lido = leReal(texto);
+                if (lido === null) return atribuidos;
                 if (!suprime) {
                     const tipo = comprimento === 'l' ? 'double' : (comprimento === 'L' ? 'long double' : 'float');
-                    this.memory.write(destino(), TypeSystem.cast(parseFloat(texto), tipo));
+                    this.memory.write(destino(), TypeSystem.cast(lido.valor, tipo));
                     atribuidos++;
                 }
                 continue;
@@ -2118,10 +2629,10 @@ class IFSCeeInterpreter {
         return atribuidos;
     }
 
-    // Regra única de verdade, como em C: zero e nulo são falsos
+    // Regra única de verdade, como em C: zero e nulo são falsos. NaN é verdadeiro (NaN != 0).
     ehVerdadeiro(valor) {
         if (typeof valor === 'string') return valor !== '' && valor !== '\0';
-        return valor !== 0 && valor !== null && valor !== undefined && valor !== false && !Number.isNaN(valor);
+        return valor !== 0 && valor !== null && valor !== undefined && valor !== false;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -2772,7 +3283,7 @@ class IFSCeeInterpreter {
             }
         }
         const base = yield* this.visit(baseNo, env);
-        const indice = Math.trunc(yield* this.visit(indiceNo, env));
+        const indice = inteiroPequeno(yield* this.visit(indiceNo, env));
         const elemento = TypeSystem.apontado(TypeSystem.decai(tipoBase));
         if (TypeSystem.ehArray(tipoBase)) {
             const n = TypeSystem.dimsDe(tipoBase).dims[0];
@@ -2905,7 +3416,18 @@ class IFSCeeInterpreter {
         }
         const l = yield* this.visit(no.left, env);
         const r = yield* this.visit(no.right, env);
-        return this.aplicaOperador(op, l, r, this.tipoDe(no.left, env), this.tipoDe(no.right, env), no.line);
+        const tipoEsquerda = this.tipoDe(no.left, env), tipoDireita = this.tipoDe(no.right, env);
+        // O gcc troca x * -1 e x / -1 por -x quando um lado é a constante -1 e a conta é real:
+        // só o bit de sinal muda, inclusive o do NaN (o resultado difere só nesse caso)
+        if (op === '*' || op === '/') {
+            const menosUm = (n) => n.type === 'Literal' && n.rawType === 'NUMBER' && Number(n.value) === -1;
+            const outro = menosUm(no.right) ? l : (op === '*' && menosUm(no.left) ? r : undefined);
+            if (outro !== undefined) {
+                const tipo = TypeSystem.tipoComum(TypeSystem.decai(tipoEsquerda), TypeSystem.decai(tipoDireita));
+                if (TypeSystem.ehFloat(tipo)) return negaReal(TypeSystem.cast(outro, tipo));
+            }
+        }
+        return this.aplicaOperador(op, l, r, tipoEsquerda, tipoDireita, no.line);
     }
 
     // Operação binária com as regras de tipo do C
@@ -2922,11 +3444,11 @@ class IFSCeeInterpreter {
                 return Math.trunc((l - r) / this.tamanhoApontado(ta));
             }
             if (pa) {
-                const deslocamento = Math.trunc(r) * this.tamanhoApontado(ta);
+                const deslocamento = inteiroPequeno(r) * this.tamanhoApontado(ta);
                 return op === '+' ? l + deslocamento : l - deslocamento;
             }
             if (op === '-') throw new Error(`[Linha ${linha}] ⚠️ Não dá para subtrair um ponteiro de um número.`);
-            return r + Math.trunc(l) * this.tamanhoApontado(tb);
+            return r + inteiroPequeno(l) * this.tamanhoApontado(tb);
         }
 
         const comparacao = ['==', '!=', '<', '>', '<=', '>='].includes(op);
@@ -2934,10 +3456,14 @@ class IFSCeeInterpreter {
         if (!pa && !pb && (!TypeSystem.ehAritmetico(ta) || !TypeSystem.ehAritmetico(tb))) tipo = 'int';
         if (comparacao) {
             let x = l, y = r;
-            if (!pa && !pb && TypeSystem.ehUnsigned(tipo)) { x = TypeSystem.cast(l, tipo); y = TypeSystem.cast(r, tipo); }
+            // Os dois lados vão para o tipo comum: sem sinal dá a volta (-1 < 0u é falso)
+            // e, em float ou double, um inteiro grande vira o real mais próximo
+            if (!pa && !pb && (TypeSystem.ehUnsigned(tipo) || TypeSystem.ehFloat(tipo))) { x = TypeSystem.cast(l, tipo); y = TypeSystem.cast(r, tipo); }
+            if (ehNaN(x) || ehNaN(y)) return op === '!=' ? 1 : 0; // NaN não é igual nem menor que nada
+            // == e < comparam Number com BigInt pelo valor (=== diria que 5 e 5n são diferentes)
             switch (op) {
-                case '==': return x === y ? 1 : 0;
-                case '!=': return x !== y ? 1 : 0;
+                case '==': return x == y ? 1 : 0;
+                case '!=': return x != y ? 1 : 0;
                 case '<': return x < y ? 1 : 0;
                 case '>': return x > y ? 1 : 0;
                 case '<=': return x <= y ? 1 : 0;
@@ -2946,13 +3472,19 @@ class IFSCeeInterpreter {
         }
 
         if (TypeSystem.ehFloat(tipo)) {
+            if (!['+', '-', '*', '/'].includes(op)) {
+                throw new Error(`[Linha ${linha}] ⚠️ O operador '${op}' só aceita inteiros, e aqui há um float/double.${op === '%' ? '\n💡 Para resto com números reais, use fmod() de <math.h>.' : ''}`);
+            }
+            const x = TypeSystem.cast(l, tipo), y = TypeSystem.cast(r, tipo);
+            // NaN: o x86 devolve o primeiro operando que for NaN, com o sinal dele
+            if (ehNaN(x)) return x;
+            if (ehNaN(y)) return y;
             let v;
             switch (op) {
-                case '+': v = l + r; break;
-                case '-': v = l - r; break;
-                case '*': v = l * r; break;
-                case '/': v = l / r; break;
-                default: throw new Error(`[Linha ${linha}] ⚠️ O operador '${op}' só aceita inteiros, e aqui há um float/double.${op === '%' ? '\n💡 Para resto com números reais, use fmod() de <math.h>.' : ''}`);
+                case '+': v = x + y; break;
+                case '-': v = x - y; break;
+                case '*': v = x * y; break;
+                case '/': v = x / y; break;
             }
             return tipo === 'float' ? Math.fround(v) : v;
         }
@@ -2961,40 +3493,70 @@ class IFSCeeInterpreter {
         if (op === '<<' || op === '>>') {
             const tl = TypeSystem.promove(ta);
             const x = TypeSystem.cast(l, tl);
-            const s = Math.trunc(r);
+            const s = typeof r === 'bigint' ? Number(BigInt.asUintN(8, r)) : Math.trunc(r);
             if (TypeSystem.getSize(tl) === 8) {
-                const big = op === '<<' ? BigInt(x) << BigInt(s & 63) : BigInt(x) >> BigInt(s & 63);
-                return TypeSystem.cast(Number(TypeSystem.ehUnsigned(tl) ? BigInt.asUintN(64, big) : BigInt.asIntN(64, big)), tl);
+                const b = comoBigInt(x), n = BigInt(s & 63);
+                return TypeSystem.cast(op === '<<' ? b << n : b >> n, tl);
             }
             if (op === '<<') return TypeSystem.cast(x << (s & 31), tl);
             return TypeSystem.ehUnsigned(tl) ? (x >>> (s & 31)) : (x >> (s & 31));
         }
 
         const x = TypeSystem.cast(l, tipo), y = TypeSystem.cast(r, tipo);
-        const largo = TypeSystem.getSize(tipo) === 8;
+        if (TypeSystem.getSize(tipo) === 8) return this.operaInteiroLargo(op, x, y, tipo, linha);
         switch (op) {
             case '+': return TypeSystem.cast(x + y, tipo);
             case '-': return TypeSystem.cast(x - y, tipo);
-            case '*':
-                if (!largo) return TypeSystem.cast(Math.imul(x, y), tipo);
-                return Number.isSafeInteger(x * y) ? TypeSystem.cast(x * y, tipo) : Number(TypeSystem.ehUnsigned(tipo) ? BigInt.asUintN(64, BigInt(x) * BigInt(y)) : BigInt.asIntN(64, BigInt(x) * BigInt(y)));
+            case '*': return TypeSystem.cast(Math.imul(x, y), tipo);
             case '/':
                 if (y === 0) throw new Error(`[Linha ${linha}] ⚠️ DIVISÃO POR ZERO.`);
                 return TypeSystem.cast(Math.trunc(x / y), tipo);
             case '%':
                 if (y === 0) throw new Error(`[Linha ${linha}] ⚠️ DIVISÃO POR ZERO: resto (%) por zero.`);
                 return TypeSystem.cast(x % y, tipo);
-            case '&': case '|': case '^': {
-                if (largo && (!Number.isInteger(x) || Math.abs(x) > 0x7FFFFFFF || Math.abs(y) > 0x7FFFFFFF)) {
-                    const a = BigInt(x), b = BigInt(y);
-                    const big = op === '&' ? a & b : (op === '|' ? a | b : a ^ b);
-                    return TypeSystem.cast(Number(BigInt.asIntN(64, big)), tipo);
-                }
-                const v = op === '&' ? (x & y) : (op === '|' ? (x | y) : (x ^ y));
-                return TypeSystem.cast(v, tipo);
-            }
+            case '&': return TypeSystem.cast(x & y, tipo);
+            case '|': return TypeSystem.cast(x | y, tipo);
+            case '^': return TypeSystem.cast(x ^ y, tipo);
         }
         throw new Error(`[Linha ${linha}] Operador '${op}' não suportado.`);
+    }
+
+    // Contas em long e long long (8 bytes): exatas, com a volta de 64 bits do x86.
+    // Com Number enquanto o resultado cabe exato; senão, com BigInt.
+    operaInteiroLargo(op, x, y, tipo, linha) {
+        if ((op === '/' || op === '%') && y === 0) {
+            throw new Error(op === '/' ? `[Linha ${linha}] ⚠️ DIVISÃO POR ZERO.` : `[Linha ${linha}] ⚠️ DIVISÃO POR ZERO: resto (%) por zero.`);
+        }
+        if (typeof x === 'number' && typeof y === 'number') {
+            let v;
+            switch (op) {
+                case '+': v = x + y; break;
+                case '-': v = x - y; break;
+                case '*': v = x * y; break; // se o produto passar de 2^53, o arredondado também passa
+                case '/': v = Math.trunc(x / y) + 0; break;
+                case '%': v = (x % y) + 0; break;
+                case '&': case '|': case '^':
+                    if (x >= -0x80000000 && x <= 0x7FFFFFFF && y >= -0x80000000 && y <= 0x7FFFFFFF) {
+                        v = op === '&' ? x & y : (op === '|' ? x | y : x ^ y);
+                    }
+                    break;
+            }
+            if (v !== undefined && Number.isSafeInteger(v)) return TypeSystem.cast(v, tipo);
+        }
+        const a = comoBigInt(x), b = comoBigInt(y);
+        let v;
+        switch (op) {
+            case '+': v = a + b; break;
+            case '-': v = a - b; break;
+            case '*': v = a * b; break;
+            case '/': v = a / b; break; // BigInt trunca para zero, como o C
+            case '%': v = a % b; break; // o resto tem o sinal do dividendo, como no C
+            case '&': v = a & b; break;
+            case '|': v = a | b; break;
+            case '^': v = a ^ b; break;
+            default: throw new Error(`[Linha ${linha}] Operador '${op}' não suportado.`);
+        }
+        return TypeSystem.cast(v, tipo);
     }
 
     *visitUnary(no, env) {
@@ -3027,23 +3589,29 @@ class IFSCeeInterpreter {
         if (op === '-' || op === '+' || op === '~') {
             const v = yield* this.visit(no.argument, env);
             const tipo = TypeSystem.promove(this.tipoDe(no.argument, env));
-            if (op === '+') return v;
             if (TypeSystem.ehFloat(tipo)) {
                 if (op === '~') throw new Error(`[Linha ${no.line}] ⚠️ O operador ~ só aceita inteiros.`);
-                return tipo === 'float' ? Math.fround(-v) : -v;
+                const x = TypeSystem.cast(v, tipo);
+                return op === '-' ? negaReal(x) : x;
             }
-            if (op === '-') return TypeSystem.cast(-(v || 0), tipo);
-            if (TypeSystem.getSize(tipo) === 8) return TypeSystem.cast(Number(BigInt.asIntN(64, ~BigInt(v || 0))), tipo);
-            return TypeSystem.cast(~(v || 0), tipo);
+            if (!TypeSystem.ehAritmetico(tipo)) return op === '+' ? v : TypeSystem.cast(op === '-' ? -(v || 0) : ~(v || 0), 'int');
+            const x = TypeSystem.cast(v || 0, tipo);
+            if (op === '+') return x;
+            if (op === '-') return TypeSystem.cast(-x, tipo); // -x funciona em Number e em BigInt
+            if (TypeSystem.getSize(tipo) === 8) return TypeSystem.cast(~comoBigInt(x), tipo);
+            return TypeSystem.cast(~x, tipo);
         }
         if (op === '++' || op === '--') {
             const tipo = this.tipoDe(no.argument, env);
             const endereco = yield* this.endereco(no.argument, env);
             this.verificaConst(no.argument, tipo);
             const antigo = yield* this.leEscalar(endereco, no.argument, 'incrementada');
+            const passo = op === '++' ? 1 : -1;
             let novo;
-            if (TypeSystem.ehPonteiro(tipo)) novo = (antigo || 0) + (op === '++' ? 1 : -1) * this.tamanhoApontado(tipo);
-            else novo = TypeSystem.cast((antigo || 0) + (op === '++' ? 1 : -1), tipo);
+            if (TypeSystem.ehPonteiro(tipo)) novo = antigo + passo * this.tamanhoApontado(tipo);
+            else if (TypeSystem.ehFloat(tipo)) novo = ehNaN(antigo) ? antigo : TypeSystem.cast(antigo + passo, tipo);
+            else if (typeof antigo === 'number' && Number.isSafeInteger(antigo + passo)) novo = TypeSystem.cast(antigo + passo, tipo);
+            else novo = TypeSystem.cast(comoBigInt(antigo) + BigInt(passo), tipo);
             this.memory.write(endereco, novo);
             yield this.eventoMemoria();
             return no.ehPrefixo ? novo : antigo;
@@ -3124,7 +3692,11 @@ class IFSCeeInterpreter {
         const func = yield* this.resolveChamada(no, env);
         const args = [];
         for (const a of no.arguments) args.push(yield* this.visit(a, env));
-        if (func.type === 'BuiltIn') return yield* func.execute(args, this, no, env);
+        if (func.type === 'BuiltIn') {
+            // Só printf e abs recebem inteiros de 64 bits exatos; as outras funções querem Number
+            if (!NATIVAS_COM_64_BITS.has(func.name)) for (let k = 0; k < args.length; k++) if (typeof args[k] === 'bigint') args[k] = Number(args[k]);
+            return yield* func.execute(args, this, no, env);
+        }
         return yield* this.chamaFuncao(func, args, no);
     }
 
@@ -3246,11 +3818,13 @@ class IFSCeeInterpreter {
 
     *visitSwitch(no, env) {
         yield* this.passo(no);
-        const valor = TypeSystem.cast(yield* this.visit(no.discriminant, env), TypeSystem.promove(this.tipoDe(no.discriminant, env)));
+        const tipoDoSwitch = TypeSystem.promove(this.tipoDe(no.discriminant, env));
+        const valor = TypeSystem.cast(yield* this.visit(no.discriminant, env), tipoDoSwitch);
         let inicio = -1;
         for (let k = 0; k < no.cases.length && inicio < 0; k++) {
             const caso = no.cases[k];
-            if (caso.test !== null && (yield* this.visit(caso.test, env)) === valor) inicio = k;
+            // O rótulo vai para o tipo da expressão do switch (case -1 casa com ULONG_MAX num unsigned long)
+            if (caso.test !== null && TypeSystem.cast(yield* this.visit(caso.test, env), tipoDoSwitch) === valor) inicio = k;
         }
         if (inicio < 0) inicio = no.cases.findIndex((caso) => caso.test === null);
         if (inicio < 0) return null;

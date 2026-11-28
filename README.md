@@ -23,8 +23,9 @@ tamanho e endereço de cada variável, além da saída do programa e da árvore 
   valor, `printf` com formato errado, função sem `return`, vazamento de memória.
 - Ver erros de sintaxe com linha, coluna e dica ("Faltou ponto e vírgula..."), com a linha
   marcada no editor.
-- Ler e gravar arquivos de texto com `fopen`, `fprintf`, `fscanf` e `fgets`: o programa usa os
-  arquivos do painel Arquivos, e a aba Arquivos do Programa mostra o conteúdo a cada passo.
+- Ler e gravar arquivos de texto com `fopen`, `fprintf`, `fscanf` e `fgets`, e binários com
+  `fwrite` e `fread`: o programa usa os arquivos do painel Arquivos, e a aba Arquivos do
+  Programa mostra o conteúdo a cada passo (os binários, em hexadecimal).
 - Salvar programas no navegador, abrir e baixar arquivos `.c` e começar por 28 exemplos.
 
 O [manual de uso](ifscee/manual.html) explica cada parte da interface e traz tutoriais.
@@ -34,12 +35,14 @@ O [manual de uso](ifscee/manual.html) explica cada parte da interface e traz tut
 Um subconjunto do C99 voltado às disciplinas introdutórias: os tipos básicos, `struct`,
 `union`, `enum`, `typedef`, arrays, ponteiros (inclusive para função), todos os comandos de
 controle menos `goto`, o pré-processador com macros e compilação condicional, arquivos de
-texto e as funções mais usadas de `stdio.h`, `stdlib.h`, `string.h`, `math.h` e `ctype.h`. A
-saída, inclusive a dos arquivos gravados, é conferida contra o `gcc` nos testes automáticos.
+texto e binários e as funções mais usadas de `stdio.h`, `stdlib.h`, `string.h`, `math.h` e
+`ctype.h`. Os inteiros de 64 bits são exatos (até `ULLONG_MAX`), e `nan`, `-nan` e `inf` saem
+como no gcc em x86-64. A saída, inclusive os bytes dos arquivos gravados, é conferida contra
+o `gcc` nos testes automáticos.
 
-Ficam de fora, por enquanto: vários arquivos-fonte (`#include "meu.h"`), arquivos binários
-(`fread` e `fwrite`), `goto`, funções variádicas próprias (`stdarg.h`) e a compactação de
-campos de bits.
+Ficam de fora, por enquanto: vários arquivos-fonte (`#include "meu.h"`), `goto`, funções
+variádicas próprias (`stdarg.h`), a compactação de campos de bits e a leitura dos bits de um
+valor por outro tipo (membro de `union`, ponteiro de `char`).
 A lista completa está no apêndice
 [O que o IFSCee suporta](ifscee/manual.html#suporte) do manual.
 
@@ -60,9 +63,14 @@ Requisitos: Node.js 22.22 ou 24.15 em diante (o CI usa o 24) e o `gcc` (os teste
 saída do IFSCee com a do programa compilado).
 
 ```sh
-npm ci      # instala vitest e jsdom
-npm test    # roda todos os testes
+npm ci                  # instala vitest, jsdom e ESLint
+npm test                # roda todos os testes
+npm run lint            # ESLint em ifscee/ e tests/
+npm run test:cobertura  # testes com cobertura (relatório em coverage/)
 ```
+
+A CI roda o lint e os testes com cobertura; abaixo dos limites de `vitest.config.mjs`, ela
+falha.
 
 | Testes | O que conferem |
 | :- | :- |
@@ -70,7 +78,8 @@ npm test    # roda todos os testes
 | `tests/programas.test.js` | 30 programas típicos de aluno, com entrada padrão, comparados com o gcc |
 | `tests/interpreter.test.js` | Os programas de `tests/fixtures/c/` |
 | `tests/fases.test.js` | Pré-processador, léxico e parser isolados |
-| `tests/arquivos.test.js` | Programas com arquivos comparados com o gcc (saída e arquivos gravados), erros e voltar passos |
+| `tests/arquivos.test.js` | Programas com arquivos de texto e binários comparados com o gcc (saída e bytes gravados), erros e voltar passos |
+| `tests/numeros.test.js` | Inteiros de 64 bits, NaN com sinal, `%a`, `scanf` e `strtol` de números grandes, comparados com o gcc |
 | `tests/interface.test.js` | A página real no jsdom: passos, entrada, memória, arquivos, editor |
 | `tests/site.test.js` | O site publicado: arquivos, links, âncoras e Content-Security-Policy |
 

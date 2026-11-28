@@ -535,6 +535,8 @@ body {
     border-radius: 0 0 var(--radius-sm) var(--radius-sm);
 }
 .arquivo-conteudo__vazio { opacity: 0.6; font-style: italic; }
+/* Arquivo binário: linhas de 16 bytes em hexadecimal, sem quebrar */
+.arquivo-conteudo--hexa { white-space: pre; word-break: normal; font-size: 0.78rem; }
 /* Onde o próximo fgetc, fscanf ou fprintf vai ler ou gravar */
 .arquivo-cursor {
     position: relative;

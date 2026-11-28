@@ -52,8 +52,12 @@ function runC(source, entrada = '', opcoes = {}) {
     }
 
     const arquivos = {};
-    for (const [nome, bytes] of interpretador.memory.arquivos) arquivos[nome] = new TextDecoder().decode(Uint8Array.from(bytes));
-    return { stdout, stderr, exitCode, erro, avisos, arquivos };
+    const bytesDosArquivos = {};
+    for (const [nome, bytes] of interpretador.memory.arquivos) {
+        arquivos[nome] = new TextDecoder().decode(Uint8Array.from(bytes));
+        bytesDosArquivos[nome] = Buffer.from(bytes).toString('hex');
+    }
+    return { stdout, stderr, exitCode, erro, avisos, arquivos, bytesDosArquivos };
 }
 
 module.exports = { runC };

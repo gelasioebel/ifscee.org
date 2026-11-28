@@ -6,3 +6,6 @@ staging/
 
 # Configurações pessoais da IDE (REPO-01)
 .idea/
+
+# Relatório de cobertura (npm run test:cobertura)
+coverage/
