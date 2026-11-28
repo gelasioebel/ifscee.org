@@ -3,70 +3,59 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>IFSCee.org - by Gelasio Ebel Junior</title>
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
+    <title>IFSCee — Código C que você pode ver | Gelasio Ebel Junior</title>
+    <meta name="description" content="IFSCee: interpretador visual de C no navegador. Execute programas passo a passo e veja a pilha, o heap e a saída de cada linha.">
+    <meta name="author" content="Gelasio Ebel Junior">
+    <link rel="canonical" href="https://gelasioebel.github.io/ifscee.org/">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
+    <meta property="og:type" content="website">
+    <meta property="og:locale" content="pt_BR">
+    <meta property="og:title" content="IFSCee — Código C que você pode ver">
+    <meta property="og:description" content="Interpretador visual de C no navegador: execute passo a passo e veja a memória de cada linha.">
+    <meta property="og:url" content="https://gelasioebel.github.io/ifscee.org/">
     <link rel="stylesheet" href="./src/style.css">
 </head>
 <body class="desktop-bg">
 
 <main class="card win-window">
-    <!-- Barra de Título opcional para o look completo -->
-
     <div class="window-body">
         <h1>GELASIO EBEL JUNIOR</h1>
-        <p class="subtitle">Idealizador e Criador do IFSCee</p>
+        <p class="subtitle">Idealizador e criador do IFSCee</p>
 
         <div class="c-code-box">
             <p>C code that you can see</p>
             <p>Código C que você pode ver</p>
 
             <a href="./ifscee/index.html" class="btn">
-                <span class="btn-content">IFSCee <small>Click Here to go to IFSCee</small></span>
+                <span class="btn-content">IFSCee <small>Abrir o interpretador visual de C</small></span>
             </a>
-            <p class="hint">Redirecionando para o IFSCee em <span id="countdown">5</span>...</p>
-            <a href="./documentation" target="_blank" rel="noopener noreferrer" class="btn">
-                <span class="btn-content">Documentation</span>
+            <a href="./documentation/index.html" class="btn">
+                <span class="btn-content">Documentação <small>Manual, relatório e slides do projeto</small></span>
             </a>
         </div>
 
         <p class="connect-text">Conecte-se comigo</p>
-        <p class="connect-text">Conecte-se comigo</p>
 
-        <nav class="links">
-            <a href="https://wa.me/5547997766940" target="_blank" class="btn">
+        <nav class="links" aria-label="Contatos">
+            <a href="https://wa.me/5547997766940" target="_blank" rel="noopener noreferrer" class="btn">
                 <span class="btn-content">WhatsApp</span>
             </a>
-            <a href="https://github.com/gelasioebel" class="btn">
+            <a href="https://github.com/gelasioebel" target="_blank" rel="noopener noreferrer" class="btn">
                 <span class="btn-content">GitHub</span>
             </a>
             <a href="mailto:gelasio.e@aluno.ifsc.edu.br?subject=IFSCee%20-%20Perguntas" class="btn">
                 <span class="btn-content">E-mail</span>
             </a>
-            <a href="https://linkedin.com/in/gelasio-ebel-junior-923867335" class="btn">
+            <a href="https://linkedin.com/in/gelasio-ebel-junior-923867335" target="_blank" rel="noopener noreferrer" class="btn">
                 <span class="btn-content">LinkedIn</span>
             </a>
         </nav>
         <footer class="footer">
             © 2026 Gelasio Ebel Junior
-            <br>
-            validator w3
         </footer>
     </div>
 </main>
-
-<!--<script>
-    let seconds = 10;
-    const display = document.getElementById('countdown');
-
-    const timer = setInterval(() => {
-        seconds&#45;&#45;;
-        display.textContent = seconds;
-
-        if (seconds <= 0) {
-            clearInterval(timer);
-            window.location.href = "./ifcee/"; // URL de destino
-        }
-    }, 1000);
-</script>-->
 
 </body>
 </html>
