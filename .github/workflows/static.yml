@@ -7,33 +7,43 @@ on:
     branches: ["main"]
   workflow_dispatch:
 
+# Permissão mínima para todos; o job de deploy pede o que precisa (SEC-04)
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: "deploy-${{ github.ref }}"
   cancel-in-progress: false
 
+# Endereço oficial: https://gelasioebel.github.io/ifscee.org/ (GitHub Pages), enquanto o
+# servidor de ifscee.org estiver desligado. Quando ele voltar (2027), escolha um só destino:
+# ou um CNAME ifscee.org no Pages, ou o servidor com redirecionamento do Pages para ele, e
+# atualize os <link rel="canonical"> das páginas (CI-05).
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
+      # Actions fixadas por SHA; o Dependabot propõe as atualizações (SEC-05)
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
       - name: Setup Node
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
           cache: 'npm'
 
-      - name: Install gcc
-        run: sudo apt-get update -y && sudo apt-get install -y gcc
-
+      # O gcc dos testes de comparação já vem no ubuntu-latest (CI-04)
       - name: Install deps
         run: npm ci
+
+      - name: Check JavaScript syntax
+        run: |
+          for arquivo in ifscee/*.js tests/helpers/*.js tests/auditoria/*.js tests/programas/*.js; do
+            node --check "$arquivo"
+          done
 
       - name: Run tests
         run: npm test
@@ -42,39 +52,17 @@ jobs:
     needs: test
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    outputs:
-      staged: ${{ steps.stage.outputs.staged }}
+    timeout-minutes: 10
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      # Só entra no site o que scripts/monta-site.sh lista (CI-01)
       - name: Stage deployable files
-        id: stage
-        run: |
-          mkdir -p staging
-          rsync -a \
-            --exclude='.git/' \
-            --exclude='.github/' \
-            --exclude='.idea/' \
-            --exclude='.claude/' \
-            --exclude='ifscee001/' \
-            --exclude='ifscee2/' \
-            --exclude='node_modules/' \
-            --exclude='tests/' \
-            --exclude='staging/' \
-            --exclude='package*.json' \
-            --exclude='package-lock.json' \
-            --exclude='vitest.config.js' \
-            --exclude='.gitignore' \
-            --exclude='.DS_Store' \
-            --exclude='README*.md' \
-            ./ staging/
-          echo "Staged contents:"
-          find staging -maxdepth 2 -type f -o -type d | sort
-          echo "staged=true" >> "$GITHUB_OUTPUT"
+        run: bash scripts/monta-site.sh staging
 
       - name: Upload staging artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: staging
           path: staging/
@@ -84,67 +72,110 @@ jobs:
     needs: stage
     if: github.event_name == 'push' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      pages: write
+      id-token: write
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - name: Download staging artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: staging
           path: staging
 
       - name: Setup Pages
-        uses: actions/configure-pages@v5
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5.0.0
 
       - name: Upload Pages artifact
-        uses: actions/upload-pages-artifact@v3
+        uses: actions/upload-pages-artifact@56afc609e74202658d3ffba0e8f6dda462b719fa # v3.0.1
         with:
           path: ./staging
 
       - name: Deploy to GitHub Pages
         id: deployment
-        uses: actions/deploy-pages@v4
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4.0.5
 
-  # deploy-server desligado em 28/11/2026: o servidor 167.234.233.215 (ifscee.org) só volta em 2027.
-  # Para religar, tire o "# " do começo de cada linha do job abaixo.
+      # Confere que a versão publicada é a deste commit e que a página e um script respondem (CI-03)
+      - name: Smoke test
+        env:
+          BASE: ${{ steps.deployment.outputs.page_url }}
+        run: |
+          set -u
+          BASE="${BASE%/}/"
+          for tentativa in 1 2 3 4 5 6 7 8 9 10; do
+            versao=$(curl -sS "${BASE}versao.txt?t=${GITHUB_RUN_ID}" || true)
+            pagina=$(curl -s -o /dev/null -w '%{http_code}' "${BASE}ifscee/index.html" || true)
+            script=$(curl -s -o /dev/null -w '%{http_code}' "${BASE}ifscee/interpreter.js" || true)
+            if [ "$versao" = "$GITHUB_SHA" ] && [ "$pagina" = "200" ] && [ "$script" = "200" ]; then
+              echo "No ar: versão $versao"
+              exit 0
+            fi
+            echo "Tentativa $tentativa: versao='$versao' ifscee/index.html=$pagina interpreter.js=$script"
+            sleep 10
+          done
+          echo "O Pages não respondeu com a versão $GITHUB_SHA"
+          exit 1
+
+  # deploy-server: desligado até 2027, enquanto o servidor de ifscee.org está fora do ar.
+  # Para religar:
+  #   1. no servidor, crie um usuário de deploy sem privilégios, com escrita só na pasta do site;
+  #   2. crie os secrets DEPLOY_HOST, DEPLOY_USER, DEPLOY_PATH, SSH_PRIVATE_KEY, SSH_PASSPHRASE e
+  #      SSH_KNOWN_HOSTS (a linha do servidor, tirada com ssh-keyscan e conferida pela impressão
+  #      digital; assim um servidor falso é recusado) (SEC-02);
+  #   3. tire o "# " do começo de cada linha do job abaixo.
+  # Os segredos chegam ao script por variáveis de ambiente, nunca interpolados no comando (SEC-03),
+  # e o rsync --delete apaga do servidor o que saiu do repositório (CI-02).
   # deploy-server:
   #   needs: stage
   #   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
   #   runs-on: ubuntu-latest
+  #   timeout-minutes: 15
   #   steps:
   #     - name: Download staging artifact
-  #       uses: actions/download-artifact@v4
+  #       uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
   #       with:
   #         name: staging
   #         path: staging
   #
-  #     - name: Deploy via SCP
+  #     - name: Deploy via rsync
+  #       env:
+  #         SSH_PRIVATE_KEY: ${{ secrets.SSH_PRIVATE_KEY }}
+  #         SSH_PASSPHRASE: ${{ secrets.SSH_PASSPHRASE }}
+  #         SSH_KNOWN_HOSTS: ${{ secrets.SSH_KNOWN_HOSTS }}
+  #         DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+  #         DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+  #         DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
   #       run: |
-  #         mkdir -p ~/.ssh
-  #         echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
+  #         set -euo pipefail
+  #         install -m 700 -d ~/.ssh
+  #         printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_deploy
   #         chmod 600 ~/.ssh/id_deploy
-  #         ssh-keyscan -H 167.234.233.215 >> ~/.ssh/known_hosts
-  #         eval $(ssh-agent -s)
-  #         echo '#!/bin/sh' > /tmp/askpass.sh
-  #         echo 'echo "$SSH_PASSPHRASE"' >> /tmp/askpass.sh
-  #         chmod +x /tmp/askpass.sh
-  #         SSH_ASKPASS=/tmp/askpass.sh SSH_ASKPASS_REQUIRE=force SSH_PASSPHRASE="${{ secrets.SSH_PASSPHRASE }}" ssh-add ~/.ssh/id_deploy
-  #         scp -r staging/* root@167.234.233.215:/var/www/htdocs/ifscee/
-  #         rm -f /tmp/askpass.sh
+  #         printf '%s\n' "$SSH_KNOWN_HOSTS" > ~/.ssh/known_hosts
+  #         printf '#!/bin/sh\nprintf "%%s" "$SSH_PASSPHRASE"\n' > "$RUNNER_TEMP/askpass.sh"
+  #         chmod 700 "$RUNNER_TEMP/askpass.sh"
+  #         eval "$(ssh-agent -s)"
+  #         SSH_ASKPASS="$RUNNER_TEMP/askpass.sh" SSH_ASKPASS_REQUIRE=force ssh-add ~/.ssh/id_deploy < /dev/null
+  #         rsync -az --delete -e "ssh -o StrictHostKeyChecking=yes" staging/ "$DEPLOY_USER@$DEPLOY_HOST:$DEPLOY_PATH/"
   #         ssh-agent -k
+  #         rm -f "$RUNNER_TEMP/askpass.sh" ~/.ssh/id_deploy
   #
   #     - name: Smoke test live site
   #       run: |
-  #         sleep 5
-  #         for i in 1 2 3; do
-  #           code=$(curl -fsS -o /dev/null -w "%{http_code}" "https://ifscee.org/ifscee/" || echo "000")
-  #           if [ "$code" = "200" ]; then
-  #             echo "Smoke test passed (HTTP $code)"
+  #         set -u
+  #         base="https://ifscee.org/"
+  #         for tentativa in 1 2 3 4 5; do
+  #           versao=$(curl -sS "${base}versao.txt?t=${GITHUB_RUN_ID}" || true)
+  #           pagina=$(curl -s -o /dev/null -w '%{http_code}' "${base}ifscee/index.html" || true)
+  #           script=$(curl -s -o /dev/null -w '%{http_code}' "${base}ifscee/interpreter.js" || true)
+  #           if [ "$versao" = "$GITHUB_SHA" ] && [ "$pagina" = "200" ] && [ "$script" = "200" ]; then
+  #             echo "No ar: versão $versao"
   #             exit 0
   #           fi
-  #           echo "Attempt $i: HTTP $code; retrying in 5s..."
-  #           sleep 5
+  #           echo "Tentativa $tentativa: versao='$versao' ifscee/index.html=$pagina interpreter.js=$script"
+  #           sleep 6
   #         done
-  #         echo "Smoke test failed after 3 attempts."
+  #         echo "O site não respondeu com a versão $GITHUB_SHA"
   #         exit 1

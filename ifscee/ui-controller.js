@@ -7,8 +7,11 @@ const btnExpandAll = document.getElementById('btn-expand-all');
 const btnCollapseAll = document.getElementById('btn-collapse-all');
 const speedControl = document.getElementById('speed-control');
 const speedDisplay = document.getElementById('speed-display');
-const examplesDropdown = document.getElementById('examples-dropdown');
 const codeEditor = document.getElementById('code-editor');
+const editorCaixa = document.getElementById('editor');
+const editorLinhas = document.getElementById('editor-linhas');
+const editorRealce = document.getElementById('editor-realce');
+const statusEditor = document.getElementById('status-editor');
 const executionView = document.getElementById('code-execution-view');
 const memoryVisualizer = document.getElementById('memory-visualizer');
 const watchPanel = document.getElementById('watch-panel');
@@ -21,7 +24,8 @@ const btnEnviarEntrada = document.getElementById('btn-enviar-entrada');
 const btnEof = document.getElementById('btn-eof');
 
 let executionEngine = null; let history = []; let currentStepIndex = -1;
-let watchedVariables = new Set();
+// Variáveis observadas, pelo endereço: em recursão cada chamada tem a sua (UI-19)
+let watchedVariables = new Map(); // endereço → { nome }
 let autoPlayInterval = null;
 let playSpeed = 5;
 let parsedAST = null;
@@ -60,15 +64,19 @@ const funcoesPadrao = new Set(['printf', 'scanf', 'sscanf', 'fscanf', 'malloc', 
     'isalpha', 'isdigit', 'isspace', 'isalnum', 'isupper', 'islower', 'toupper', 'tolower',
     'time', 'clock', 'setlocale']);
 
-function realcaSintaxe(linha) {
-    const padrao = /(\/\/.*$)|(#\w+.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\b\d+(?:\.\d+)?[fFlLuU]*\b)|(\b[A-Za-z_]\w*\b)/g;
+const padraoSintaxe = /(\/\/.*$|\/\*.*?\*\/)|(\/\*.*$)|(^\s*#\s*\w+.*$)|("(?:[^"\\]|\\.)*"?|'(?:[^'\\]|\\.)*'?)|(\b(?:0[xX][\da-fA-F]+|\d+(?:\.\d*)?(?:[eE][+-]?\d+)?)[fFlLuU]*\b|\.\d+(?:[eE][+-]?\d+)?[fFlL]?\b)|(\b[A-Za-z_]\w*\b)/g;
+
+// Realce de um trecho de linha. abriuComentario: a linha termina dentro de /* ... */
+function realcaTrecho(linha) {
     let saida = '';
     let ultimo = 0;
-    for (const m of linha.matchAll(padrao)) {
-        const [texto, comentario, diretiva, literal, numero, palavra] = m;
+    let abriuComentario = false;
+    for (const m of linha.matchAll(padraoSintaxe)) {
+        const [texto, comentario, comentarioAberto, diretiva, literal, numero, palavra] = m;
         saida += escapaHtml(linha.slice(ultimo, m.index));
         let classe = null;
         if (comentario) classe = 'syntax-comment';
+        else if (comentarioAberto) { classe = 'syntax-comment'; abriuComentario = true; }
         else if (diretiva) classe = 'syntax-preprocessor';
         else if (literal) classe = 'syntax-string';
         else if (numero) classe = 'syntax-number';
@@ -78,12 +86,242 @@ function realcaSintaxe(linha) {
         saida += classe ? `<span class="${classe}">${escapaHtml(texto)}</span>` : escapaHtml(texto);
         ultimo = m.index + texto.length;
     }
-    return saida + escapaHtml(linha.slice(ultimo));
+    return { html: saida + escapaHtml(linha.slice(ultimo)), abriuComentario };
+}
+
+function realcaSintaxe(linha) { return realcaTrecho(linha).html; }
+
+// Realce do programa inteiro, uma string de HTML por linha; /* ... */ pode atravessar linhas
+function realcaLinhas(codigo) {
+    let emComentario = false;
+    return codigo.split('\n').map((linha) => {
+        let html = '';
+        let resto = linha;
+        if (emComentario) {
+            const fim = resto.indexOf('*/');
+            if (fim < 0) return resto ? `<span class="syntax-comment">${escapaHtml(resto)}</span>` : '';
+            html = `<span class="syntax-comment">${escapaHtml(resto.slice(0, fim + 2))}</span>`;
+            resto = resto.slice(fim + 2);
+            emComentario = false;
+        }
+        const r = realcaTrecho(resto);
+        emComentario = r.abriuComentario;
+        return html + r.html;
+    });
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Editor: realce enquanto digita, números de linha, Tab e linha com erro (UI-17)
+// ═══════════════════════════════════════════════════════════════════════
+
+let linhaComErro = null;
+let totalDeLinhasDesenhado = -1;
+let realcePendente = false;
+
+function atualizaLinhas(codigo) {
+    const total = codigo.split('\n').length;
+    if (total === totalDeLinhasDesenhado && !atualizaLinhas.forcar) return;
+    atualizaLinhas.forcar = false;
+    totalDeLinhasDesenhado = total;
+    const numeros = [];
+    for (let i = 1; i <= total; i++) numeros.push(i === linhaComErro ? `<span class="linha-erro">${i}</span>` : String(i));
+    editorLinhas.innerHTML = numeros.join('\n');
+}
+
+// Redesenha o realce e os números de linha a partir do conteúdo do textarea
+function atualizaEditor() {
+    realcePendente = false;
+    if (!editorRealce) return;
+    const codigo = codeEditor.value;
+    // Um pre não desenha a última linha vazia: o espaço mantém o realce do tamanho do textarea
+    editorRealce.innerHTML = realcaLinhas(codigo).join('\n') + (codigo.endsWith('\n') || codigo === '' ? ' ' : '');
+    atualizaLinhas(codigo);
+}
+
+function agendaRealce() {
+    if (realcePendente) return;
+    realcePendente = true;
+    (window.requestAnimationFrame || ((f) => setTimeout(f, 16)))(atualizaEditor);
+}
+
+function marcaLinhaComErro(linha) {
+    linhaComErro = linha;
+    atualizaLinhas.forcar = true;
+    atualizaLinhas(codeEditor.value);
+    const marca = editorLinhas.querySelector('.linha-erro');
+    if (marca && marca.scrollIntoView) marca.scrollIntoView({ block: 'center', behavior: comportamentoDaRolagem() });
+}
+
+// Rolagem suave, a não ser que o sistema peça menos movimento (A11Y-06)
+function comportamentoDaRolagem() {
+    return window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth';
+}
+
+// Insere texto no lugar da seleção mantendo o desfazer (Ctrl+Z) do navegador
+function insereNoEditor(texto, inicio = codeEditor.selectionStart, fim = codeEditor.selectionEnd) {
+    codeEditor.setSelectionRange(inicio, fim);
+    let ok = false;
+    try { ok = typeof document.execCommand === 'function' && document.execCommand('insertText', false, texto); } catch (e) { ok = false; }
+    if (!ok) {
+        codeEditor.setRangeText(texto, inicio, fim, 'end');
+        codeEditor.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+}
+
+const RECUO = '    ';
+let tabLiberado = false; // depois de Esc, Tab sai do editor (sem armadilha de teclado)
+
+codeEditor.addEventListener('keydown', (event) => {
+    if (event.isComposing) return;
+    if (event.key === 'Escape') { tabLiberado = true; return; }
+    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        if (tabLiberado) { tabLiberado = false; return; }
+        event.preventDefault();
+        const valor = codeEditor.value;
+        const inicio = codeEditor.selectionStart, fim = codeEditor.selectionEnd;
+        const variasLinhas = valor.slice(inicio, fim).includes('\n');
+        if (!event.shiftKey && !variasLinhas) { insereNoEditor(RECUO); return; }
+        // Recua ou avança todas as linhas tocadas pela seleção
+        const comecoDaLinha = valor.lastIndexOf('\n', inicio - 1) + 1;
+        const fimEfetivo = fim > inicio && valor[fim - 1] === '\n' ? fim - 1 : fim;
+        const linhas = valor.slice(comecoDaLinha, fimEfetivo).split('\n');
+        const novas = linhas.map((l) => (event.shiftKey ? l.replace(/^( {1,4}|\t)/, '') : RECUO + l));
+        const texto = novas.join('\n');
+        insereNoEditor(texto, comecoDaLinha, fimEfetivo);
+        const primeiraMudou = novas[0].length - linhas[0].length;
+        codeEditor.setSelectionRange(Math.max(comecoDaLinha, inicio + primeiraMudou), comecoDaLinha + texto.length);
+        return;
+    }
+    tabLiberado = false;
+    if (event.key === '}' && !event.ctrlKey && !event.altKey && !event.metaKey && codeEditor.selectionStart === codeEditor.selectionEnd) {
+        // '}' no começo de uma linha recuada volta um nível
+        const valor = codeEditor.value;
+        const inicio = codeEditor.selectionStart;
+        const comecoDaLinha = valor.lastIndexOf('\n', inicio - 1) + 1;
+        const antes = valor.slice(comecoDaLinha, inicio);
+        if (antes.length > 0 && /^[ \t]+$/.test(antes)) {
+            event.preventDefault();
+            insereNoEditor(antes.replace(/( {1,4}|\t)$/, '') + '}', comecoDaLinha, inicio);
+        }
+        return;
+    }
+    if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey) {
+        // Nova linha com o mesmo recuo; depois de '{', um nível a mais
+        const valor = codeEditor.value;
+        const inicio = codeEditor.selectionStart;
+        const comecoDaLinha = valor.lastIndexOf('\n', inicio - 1) + 1;
+        const recuo = /^[ \t]*/.exec(valor.slice(comecoDaLinha, inicio))[0];
+        const antes = valor.slice(comecoDaLinha, inicio).trimEnd();
+        event.preventDefault();
+        insereNoEditor('\n' + recuo + (antes.endsWith('{') ? RECUO : ''));
+    }
+});
+
+// O textarea nunca rola sozinho: quem rola é o contêiner, junto com o realce.
+// Depois de cada mudança, o contêiner acompanha o cursor.
+function revelaCursor() {
+    const caixa = codeEditor.closest('.code-container');
+    if (!caixa || !caixa.getBoundingClientRect || editorCaixa && editorCaixa.style.display === 'none') return;
+    codeEditor.scrollTop = 0; codeEditor.scrollLeft = 0;
+    const estilo = getComputedStyle(codeEditor);
+    const alturaLinha = parseFloat(estilo.lineHeight) || 21;
+    const margemTopo = parseFloat(estilo.paddingTop) || 0, margemEsquerda = parseFloat(estilo.paddingLeft) || 0;
+    const antes = codeEditor.value.slice(0, codeEditor.selectionEnd);
+    const inicioDaLinha = antes.lastIndexOf('\n') + 1;
+    const linha = antes.length - antes.replace(/\n/g, '').length;
+    let coluna = 0;
+    for (const c of antes.slice(inicioDaLinha)) coluna = c === '\t' ? coluna + 4 - (coluna % 4) : coluna + 1;
+    if (!revelaCursor.larguraDoCaractere) {
+        const medida = document.createElement('span');
+        medida.textContent = 'M'.repeat(20);
+        editorRealce.appendChild(medida);
+        revelaCursor.larguraDoCaractere = medida.getBoundingClientRect().width / 20 || 8;
+        medida.remove();
+    }
+    const area = codeEditor.getBoundingClientRect();
+    const visivel = caixa.getBoundingClientRect();
+    const larguraDasLinhas = editorLinhas ? editorLinhas.getBoundingClientRect().width : 0;
+    const topo = area.top + margemTopo + linha * alturaLinha;
+    const esquerda = area.left + margemEsquerda + coluna * revelaCursor.larguraDoCaractere;
+    const baseVisivel = visivel.top + caixa.clientHeight;
+    const direitaVisivel = visivel.left + caixa.clientWidth;
+    if (topo < visivel.top) caixa.scrollTop -= visivel.top - topo + alturaLinha;
+    else if (topo + alturaLinha > baseVisivel) caixa.scrollTop += topo + alturaLinha - baseVisivel + alturaLinha;
+    if (coluna === 0) caixa.scrollLeft = 0;
+    else if (esquerda < visivel.left + larguraDasLinhas) caixa.scrollLeft -= visivel.left + larguraDasLinhas - esquerda + 40;
+    else if (esquerda + 2 > direitaVisivel) caixa.scrollLeft += esquerda + 2 - direitaVisivel + 40;
+}
+
+codeEditor.addEventListener('input', () => {
+    if (linhaComErro !== null) { linhaComErro = null; atualizaLinhas.forcar = true; }
+    atualizaEditor();
+    revelaCursor();
+});
+codeEditor.addEventListener('keyup', (event) => {
+    if (/^(Arrow|Page|Home|End)/.test(event.key)) revelaCursor();
+});
+codeEditor.addEventListener('scroll', () => { codeEditor.scrollTop = 0; codeEditor.scrollLeft = 0; });
+
+function emExecucao() { return executionView.style.display !== 'none'; }
+
+function mostraEditor() {
+    executionView.style.display = 'none';
+    if (editorCaixa) editorCaixa.style.display = '';
+    else codeEditor.style.display = 'block';
+    atualizaEditor();
+}
+
+// Volta para a edição: para a execução e esconde a entrada
+function saiDaExecucao() {
+    const ultimo = history[history.length - 1];
+    mostraEditor();
+    toggleButtons(false); executionEngine = null;
+    aguardandoEntrada = false; modoContinuo = null;
+    atualizaPainelEntrada();
+    // Erro em tempo de execução: marca a linha no editor também
+    if (ultimo && ultimo.type === 'ERROR') {
+        const m = /\[Linha (\d+)/.exec(ultimo.message || '');
+        const linha = m ? Number(m[1]) : ultimo.previousLine;
+        if (linha) marcaLinhaComErro(linha);
+    }
+}
+
+// Troca o conteúdo do editor por código de fora (exemplo, arquivo, rascunho).
+// Sai do modo de execução, que mostraria o programa antigo (UI-09).
+// marcaComoSalvo: o conteúdo novo é a referência para "alterações não salvas".
+function carregaNoEditor(codigo, { marcaComoSalvo = true } = {}) {
+    if (emExecucao()) saiDaExecucao();
+    codeEditor.value = codigo;
+    linhaComErro = null; atualizaLinhas.forcar = true;
+    atualizaEditor();
+    if (marcaComoSalvo) codeEditor.dispatchEvent(new CustomEvent('ifscee:conteudo-carregado'));
+}
+
+let temporizadorDoStatus = null;
+function mostraStatus(texto, tipo = 'info') {
+    if (!statusEditor) return;
+    statusEditor.textContent = texto;
+    statusEditor.classList.toggle('status-editor--erro', tipo === 'erro');
+    if (temporizadorDoStatus) clearTimeout(temporizadorDoStatus);
+    temporizadorDoStatus = tipo === 'erro' ? null : setTimeout(() => { statusEditor.textContent = ''; }, 5000);
+}
+
+// Download de um arquivo gerado na página. A URL só é revogada depois,
+// porque revogar logo após o click() cancela o download em alguns navegadores (UI-15).
+function baixaArquivo(nome, conteudo, tipo = 'text/plain') {
+    const url = URL.createObjectURL(new Blob([conteudo], { type: `${tipo};charset=utf-8` }));
+    const a = document.createElement('a');
+    a.href = url; a.download = nome; a.rel = 'noopener';
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
 
 btnPrepare.addEventListener('click', () => {
-    const sourceCode = codeEditor.value.trim();
-    if (!sourceCode) return alert("Digite algum código C!");
+    // Sem trim(): as linhas do erro têm de bater com as do editor (UI-12)
+    const sourceCode = codeEditor.value;
+    if (!sourceCode.trim()) { mostraStatus('Digite algum código C antes de executar.', 'erro'); codeEditor.focus(); return; }
 
     paraPlay();
     outputPanel.replaceChildren();
@@ -103,7 +341,8 @@ btnPrepare.addEventListener('click', () => {
         const lexer = new IFSCeeLexer(processedCode);
         parsedAST = new IFSCeeParser(lexer.tokenize()).parse();
         const interpretador = new IFSCeeInterpreter(parsedAST, { interativo: true });
-        executionEngine = interpretador.interpret();
+        const avisosIniciais = [...preprocessor.avisos, ...lexer.avisos].sort((a, b) => a.linha - b.linha);
+        executionEngine = comAvisosIniciais(avisosIniciais, interpretador.interpret());
         visaoMemoria = new VisaoMemoria(interpretador.memory.diario);
         ultimaPosicaoDesenhada = -1;
 
@@ -117,8 +356,30 @@ btnPrepare.addEventListener('click', () => {
         aviso.className = 'saida-erro';
         aviso.textContent = e.message;
         outputPanel.append(aviso);
+        // Recurso fora do subconjunto: aponta para a lista do que funciona
+        if (/não (é|são) suportad/.test(e.message || '')) {
+            const link = document.createElement('button');
+            link.type = 'button';
+            link.className = 'saida-link';
+            link.dataset.abreManual = 'suporte';
+            link.textContent = 'Veja o que o IFSCee suporta no Manual';
+            outputPanel.append(link);
+        }
+        const m = /\[Linha (\d+)/.exec(e.message || '');
+        if (m) marcaLinhaComErro(Number(m[1]));
     }
 });
+
+// Avisos do pré-processador e do léxico entram como os primeiros eventos da execução
+function* comAvisosIniciais(avisos, motor) {
+    for (const a of avisos) yield { type: 'AVISO', mensagem: `[Linha ${a.linha}] ${a.mensagem}`, pos: 0 };
+    let resposta;
+    for (;;) {
+        const r = resposta === undefined ? motor.next() : motor.next(resposta);
+        if (r.done) return r.value;
+        resposta = yield r.value;
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // Avanço da execução
@@ -143,51 +404,76 @@ function ehFimDoPrograma(evento) {
     return evento && (evento.type === 'PROGRAM_END' || evento.type === 'ERROR');
 }
 
+// Eventos em que Próximo, Anterior e Play param. Atualizações de memória e
+// impressões acompanham o passo da linha, sem exigir cliques próprios (UI-11).
+const TIPOS_DE_PARADA = new Set(['STEP', 'INPUT_REQUEST', 'AVISO', 'ERROR', 'PROGRAM_END']);
+const ehParada = (evento) => !!evento && TIPOS_DE_PARADA.has(evento.type);
+const LIMITE_EVENTOS_POR_PASSO = 10000;
+
+// Avança até a próxima parada, pelo histórico ou pedindo eventos ao interpretador.
+// Devolve o evento exibido, ou null se não havia para onde ir.
+function avancaUmPasso() {
+    let indice = currentStepIndex;
+    for (let n = 0; n < LIMITE_EVENTOS_POR_PASSO; n++) {
+        if (indice < history.length - 1) indice++;
+        else {
+            if (aguardandoEntrada || motorTerminou || !avancaMotor()) break;
+            indice = history.length - 1;
+        }
+        if (ehParada(history[indice])) break;
+    }
+    if (indice === currentStepIndex) return null;
+    currentStepIndex = indice;
+    applyState(history[indice]);
+    return history[indice];
+}
+
+function voltaUmPasso() {
+    let indice = currentStepIndex - 1;
+    while (indice > 0 && !ehParada(history[indice])) indice--;
+    if (indice < 0) return;
+    currentStepIndex = indice;
+    applyState(history[indice]);
+}
+
 btnNext.addEventListener('click', () => {
-    if (currentStepIndex < history.length - 1) {
-        currentStepIndex++;
-        applyState(history[currentStepIndex]);
-        return;
-    }
-    if (aguardandoEntrada) { campoEntrada.focus(); return; }
-    const evento = avancaMotor();
-    if (evento) {
-        currentStepIndex = history.length - 1;
-        applyState(evento);
-    }
+    if (aguardandoEntrada && currentStepIndex === history.length - 1) { campoEntrada.focus(); return; }
+    avancaUmPasso();
 });
 
-btnPrev.addEventListener('click', () => {
-    if (currentStepIndex > 0) {
-        currentStepIndex--;
-        applyState(history[currentStepIndex]);
-    }
+btnPrev.addEventListener('click', voltaUmPasso);
+
+btnFirst.addEventListener('click', () => {
+    if (history.length === 0) return;
+    const primeira = history.findIndex(ehParada);
+    currentStepIndex = primeira < 0 ? 0 : primeira;
+    applyState(history[currentStepIndex]);
 });
-btnFirst.addEventListener('click', () => { if (history.length > 0) { currentStepIndex = 0; applyState(history[0]); } });
+
+// Play e Pause trocam só o ícone e o nome acessível do botão (UI-14)
+function marcaBotaoPlay(tocando) {
+    const icone = btnPlay.querySelector('span') || btnPlay;
+    icone.textContent = tocando ? '⏸' : '▶';
+    btnPlay.setAttribute('aria-label', tocando ? 'Pausar' : 'Reproduzir');
+    btnPlay.title = tocando ? 'Pausar (Espaço)' : 'Reproduzir (Espaço)';
+    btnPlay.classList.toggle('playing', tocando);
+}
 
 function paraPlay() {
     if (autoPlayInterval) clearInterval(autoPlayInterval);
     autoPlayInterval = null;
-    btnPlay.textContent = '▶ Play';
-    btnPlay.classList.remove('playing');
+    marcaBotaoPlay(false);
 }
 
 function iniciaPlay() {
-    btnPlay.textContent = '⏸ Pause';
-    btnPlay.classList.add('playing');
+    marcaBotaoPlay(true);
     const delayMs = 1000 / playSpeed;
     autoPlayInterval = setInterval(() => {
-        if (currentStepIndex < history.length - 1) {
-            applyState(history[++currentStepIndex]);
-            return;
-        }
-        if (aguardandoEntrada) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); return; }
-        const evento = avancaMotor();
+        if (aguardandoEntrada && currentStepIndex === history.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); return; }
+        const evento = avancaUmPasso();
         if (!evento) { paraPlay(); return; }
-        currentStepIndex = history.length - 1;
-        applyState(evento);
         if (ehFimDoPrograma(evento)) paraPlay();
-        else if (evento.type === 'INPUT_REQUEST') { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); }
+        else if (evento.type === 'INPUT_REQUEST' && currentStepIndex === history.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); }
     }, delayMs);
 }
 
@@ -229,10 +515,8 @@ btnLast.addEventListener('click', () => {
 });
 
 btnEdit.addEventListener('click', () => {
-    executionView.style.display = 'none'; codeEditor.style.display = 'block';
-    toggleButtons(false); executionEngine = null;
-    aguardandoEntrada = false; modoContinuo = null;
-    atualizaPainelEntrada();
+    saiDaExecucao();
+    codeEditor.focus();
 });
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -263,6 +547,8 @@ function atualizaPainelEntrada() {
     painelEntrada.hidden = !mostra;
     if (mostra) campoEntrada.focus();
 }
+
+if (painelEntrada) painelEntrada.addEventListener('submit', (event) => event.preventDefault());
 
 if (campoEntrada) {
     campoEntrada.addEventListener('keydown', (event) => {
@@ -396,7 +682,7 @@ function highlightASTNode(line) {
                 parent = parent.parentElement.closest('.ast-node');
             }
             if (document.querySelector('.ast-node-header.executing') === header) {
-                header.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                header.scrollIntoView({ behavior: comportamentoDaRolagem(), block: 'center' });
             }
         }
     });
@@ -480,26 +766,38 @@ function resumoStruct(mem, endereco, nomeStruct, profundidade = 0) {
     return `{${partes.join(', ')}}`;
 }
 
-function renderMemory(mem) {
-    memoryVisualizer.innerHTML = '';
-    if (!mem || mem.allocations.size === 0) return;
+// Bloco do calloc: as posições que ainda não foram escritas valem 0
+function leitorDoBloco(memoria, inicio, meta) {
+    if (meta.region !== 'HEAP' || !meta.zerado) return memoria;
+    const fim = inicio + (meta.tamanhoBloco || 0);
+    const leitor = Object.create(memoria);
+    leitor.read = (e) => {
+        const v = memoria.read(e);
+        return v === null && e >= inicio && e < fim ? 0 : v;
+    };
+    return leitor;
+}
 
-    const alocacoes = [...mem.allocations.entries()]
+function renderMemory(memoria) {
+    memoryVisualizer.innerHTML = '';
+    if (!memoria || memoria.allocations.size === 0) return;
+
+    const alocacoes = [...memoria.allocations.entries()]
         .filter(([, meta]) => meta.active)
         .sort((a, b) => (ORDEM_REGIOES[a[1].region] - ORDEM_REGIOES[b[1].region]) || (a[0] - b[0]));
 
     for (const [startAddress, meta] of alocacoes) {
+        const mem = leitorDoBloco(memoria, startAddress, meta);
         const itemDiv = document.createElement('div');
         itemDiv.className = 'memory-item';
-        itemDiv.style.cursor = 'pointer';
-        itemDiv.title = 'Clique com botão direito para observar';
+        itemDiv.dataset.endereco = String(startAddress);
+        const podeObservar = !!meta.name && meta.region !== 'HEAP' && meta.region !== 'RODATA' && !meta.name.startsWith('"') && !meta.name.startsWith('(');
+        if (podeObservar) itemDiv.title = 'Use o botão 👁 (ou o clique direito) para observar';
 
         itemDiv.addEventListener('contextmenu', (e) => {
+            if (!podeObservar) return;
             e.preventDefault();
-            if (meta.name && !meta.name.startsWith('"') && !meta.name.startsWith('malloc') && !meta.name.startsWith('(')) {
-                watchedVariables.add(meta.name);
-                updateWatchPanel(mem);
-            }
+            alternaObservacao(startAddress, meta.name);
         });
 
         const regionBadge = `<span class="region-badge bg-${meta.region.toLowerCase()}">${meta.region}</span>`;
@@ -582,77 +880,116 @@ function renderMemory(mem) {
             const destino = ehTipoPonteiro(meta.type) && val !== null ? destinoDoPonteiro(mem, val) : null;
             itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(meta.type)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
         }
+        if (podeObservar) {
+            const observada = watchedVariables.has(startAddress);
+            const botao = document.createElement('button');
+            botao.type = 'button';
+            botao.className = 'btn-observar';
+            botao.textContent = '👁';
+            botao.setAttribute('aria-pressed', String(observada));
+            botao.setAttribute('aria-label', `Observar ${meta.name}`);
+            botao.title = observada ? 'Parar de observar' : 'Observar no painel de variáveis';
+            botao.addEventListener('click', () => alternaObservacao(startAddress, meta.name));
+            itemDiv.appendChild(botao);
+        }
         memoryVisualizer.appendChild(itemDiv);
     }
 }
 
+// Liga ou desliga a observação da variável que mora no endereço
+function alternaObservacao(endereco, nome) {
+    if (watchedVariables.has(endereco)) watchedVariables.delete(endereco);
+    else watchedVariables.set(endereco, { nome });
+    if (!visaoMemoria) return;
+    const botao = memoryVisualizer.querySelector(`.memory-item[data-endereco="${endereco}"] .btn-observar`);
+    if (botao) {
+        botao.setAttribute('aria-pressed', String(watchedVariables.has(endereco)));
+        botao.title = watchedVariables.has(endereco) ? 'Parar de observar' : 'Observar no painel de variáveis';
+    }
+    updateWatchPanel(visaoMemoria);
+}
+
 function enterExecutionMode(source) {
     executionView.innerHTML = '';
-    source.split('\n').forEach((line, i) => {
+    const linhas = realcaLinhas(source);
+    executionView.style.setProperty('--digitos', String(String(linhas.length).length));
+    linhas.forEach((html, i) => {
         const div = document.createElement('div');
         div.id = `line-${i + 1}`;
         div.className = 'code-line';
-        div.innerHTML = realcaSintaxe(line);
+        div.dataset.linha = String(i + 1);
+        div.innerHTML = html;
         executionView.appendChild(div);
     });
-    codeEditor.style.display = 'none'; executionView.style.display = 'block';
+    if (editorCaixa) editorCaixa.style.display = 'none';
+    else codeEditor.style.display = 'none';
+    executionView.style.display = 'block';
 }
 
 function updateLineHighlights(nextL, prevL) {
-    document.querySelectorAll('.code-line').forEach(l => l.classList.remove('line-next-execute', 'line-just-executed'));
+    executionView.querySelectorAll('.line-next-execute, .line-just-executed').forEach(l => l.classList.remove('line-next-execute', 'line-just-executed'));
     if (prevL) document.getElementById(`line-${prevL}`)?.classList.add('line-just-executed');
     if (nextL) {
         const nEl = document.getElementById(`line-${nextL}`);
-        if (nEl) { nEl.classList.add('line-next-execute'); nEl.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        if (nEl) { nEl.classList.add('line-next-execute'); nEl.scrollIntoView({ behavior: comportamentoDaRolagem(), block: 'center' }); }
     }
+}
+
+function valorObservado(mem, addr, meta) {
+    if (meta.isStruct) return resumoStruct(mem, addr, meta.structName);
+    if (meta.isArray && ehTipoChar(meta.type)) return `"${textoDeCharArray(mem, addr, meta.totalLength)}"`;
+    if (meta.isArray) {
+        const values = [];
+        for (let i = 0; i < Math.min(meta.totalLength, 5); i++) {
+            const v = mem.read(addr + (i * meta.byteSize));
+            values.push(v === null ? '?' : v);
+        }
+        return `[${values.join(', ')}${meta.totalLength > 5 ? ', ...' : ''}]`;
+    }
+    const v = mem.read(addr);
+    if (v === null) return 'não inicializada';
+    if (ehTipoChar(meta.type) && v >= 32 && v < 127) return `'${String.fromCharCode(v)}' (${v})`;
+    return v;
 }
 
 function updateWatchPanel(mem) {
     if (watchedVariables.size === 0) {
-        watchPanel.innerHTML = '<p class="empty-msg">Clique direito em uma variável para observá-la</p>';
+        watchPanel.innerHTML = '<p class="empty-msg">Use o botão 👁 de uma variável na memória para observá-la</p>';
         return;
     }
     watchPanel.innerHTML = '';
-    watchedVariables.forEach(varName => {
+    // Nomes repetidos (recursão, escopos aninhados) mostram o endereço para diferenciar
+    const contagem = new Map();
+    watchedVariables.forEach(({ nome }) => contagem.set(nome, (contagem.get(nome) || 0) + 1));
+    watchedVariables.forEach(({ nome }, endereco) => {
+        const meta = mem && mem.allocations.get(endereco);
+        const ativa = !!meta && meta.active && meta.name === nome;
         const watchItem = document.createElement('div');
         watchItem.className = 'watch-item';
-        let value = 'não encontrada';
-        let found = false;
-        mem.allocations.forEach((meta, addr) => {
-            if (meta.active && meta.name === varName) {
-                found = true;
-                if (meta.isStruct) {
-                    value = resumoStruct(mem, addr, meta.structName);
-                } else if (meta.isArray && ehTipoChar(meta.type)) {
-                    value = `"${textoDeCharArray(mem, addr, meta.totalLength)}"`;
-                } else if (meta.isArray) {
-                    const values = [];
-                    for (let i = 0; i < Math.min(meta.totalLength, 5); i++) {
-                        const v = mem.read(addr + (i * meta.byteSize));
-                        values.push(v === null ? '?' : v);
-                    }
-                    value = `[${values.join(', ')}${meta.totalLength > 5 ? ', ...' : ''}]`;
-                } else {
-                    const v = mem.read(addr);
-                    value = v === null ? 'não inicializada' : v;
-                    if (v !== null && ehTipoChar(meta.type) && v >= 32 && v < 127) value = `'${String.fromCharCode(v)}' (${v})`;
-                }
-            }
-        });
-        watchItem.innerHTML = `
-            <div>
-                <span class="watch-item-name"></span>
-                <span> = </span>
-                <span class="watch-item-value"></span>
-            </div>
-            <span class="watch-item-remove" title="Remover">✕</span>
-        `;
-        watchItem.querySelector('.watch-item-name').textContent = varName;
-        watchItem.querySelector('.watch-item-value').textContent = found ? String(value) : 'fora de escopo';
-        watchItem.querySelector('.watch-item-remove').addEventListener('click', () => {
-            watchedVariables.delete(varName);
-            updateWatchPanel(mem);
-        });
+        const texto = document.createElement('div');
+        const nomeSpan = document.createElement('span');
+        nomeSpan.className = 'watch-item-name';
+        nomeSpan.textContent = nome;
+        texto.appendChild(nomeSpan);
+        if (contagem.get(nome) > 1) {
+            const end = document.createElement('span');
+            end.className = 'watch-item-endereco';
+            end.textContent = ` @${endereco}`;
+            texto.appendChild(end);
+        }
+        texto.appendChild(document.createTextNode(' = '));
+        const valorSpan = document.createElement('span');
+        valorSpan.className = 'watch-item-value';
+        valorSpan.textContent = ativa ? String(valorObservado(leitorDoBloco(mem, endereco, meta), endereco, meta)) : 'fora de escopo';
+        texto.appendChild(valorSpan);
+        const remover = document.createElement('button');
+        remover.type = 'button';
+        remover.className = 'watch-item-remove';
+        remover.textContent = '✕';
+        remover.title = 'Parar de observar';
+        remover.setAttribute('aria-label', `Parar de observar ${nome}`);
+        remover.addEventListener('click', () => alternaObservacao(endereco, nome));
+        watchItem.append(texto, remover);
         watchPanel.appendChild(watchItem);
     });
 }
@@ -773,12 +1110,8 @@ btnToggleAST.addEventListener('click', () => {
 });
 
 btnExportAST.addEventListener('click', () => {
-    if (!parsedAST) return alert('Nenhuma AST disponível!');
-    const jsonStr = JSON.stringify(parsedAST, null, 2);
-    const blob = new Blob([jsonStr], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a'); a.href = url; a.download = 'ast.json'; a.click();
-    URL.revokeObjectURL(url);
+    if (!parsedAST) { mostraStatus('Prepare a execução para gerar a AST.', 'erro'); return; }
+    baixaArquivo('ast.json', JSON.stringify(parsedAST, null, 2), 'application/json');
 });
 
 btnExpandAll.addEventListener('click', () => {
@@ -922,15 +1255,20 @@ int main() {
 #include <stdlib.h>
 
 int main() {
-    int *arr = (int*)malloc(12);
+    int n = 3;
+    // sizeof(int) em vez de um número fixo: o tamanho certo em qualquer máquina
+    int *arr = malloc(n * sizeof(int));
+    if (arr == NULL) {
+        printf("Sem memória!\\n");
+        return 1;
+    }
 
-    arr[0] = 5;
-    arr[1] = 10;
-    arr[2] = 15;
-
-    printf("arr[0] = %d\\n", arr[0]);
-    printf("arr[1] = %d\\n", arr[1]);
-    printf("arr[2] = %d\\n", arr[2]);
+    for (int i = 0; i < n; i++) {
+        arr[i] = (i + 1) * 5;
+    }
+    for (int i = 0; i < n; i++) {
+        printf("arr[%d] = %d\\n", i, arr[i]);
+    }
 
     free(arr);
     return 0;
@@ -1093,19 +1431,21 @@ int main() {
     'stdio-2': `#include <stdio.h>
 
 int main() {
-    // puts e putchar
-    puts("Usando puts() - adiciona newline automatico");
+    // puts escreve a string e pula linha sozinho
+    puts("Usando puts(): o \\\\n vem automático");
 
+    // putchar escreve um caractere por vez
     printf("Letras: ");
-    for (int i = 65; i <= 90; i++) {
-        putchar(i);
+    for (char c = 'A'; c <= 'Z'; c++) {
+        putchar(c);
     }
-    putchar(10); // newline
+    putchar('\\n');
 
-    // sprintf
-    int buf[64];
+    // sprintf escreve num vetor de char em vez de escrever na tela
+    char buf[64];
     int idade = 25;
-    printf("Formatado em buffer!\\n");
+    sprintf(buf, "Tenho %d anos", idade);
+    printf("Formatado em buffer: \\"%s\\"\\n", buf);
 
     return 0;
 }`,
@@ -1115,11 +1455,13 @@ int main() {
 #include <stdlib.h>
 
 int main() {
-    // calloc vs malloc
-    int *a = (int*)malloc(20);
-    int *b = (int*)calloc(5, 4);
+    int n = 5;
+    // malloc só reserva: o conteúdo começa como lixo
+    int *a = malloc(n * sizeof(int));
+    // calloc reserva e zera tudo
+    int *b = calloc(n, sizeof(int));
 
-    printf("malloc (sem zerar):\\n");
+    printf("malloc (sem zerar): preencha antes de ler\\n");
     a[0] = 10;
     a[1] = 20;
     printf("a[0]=%d, a[1]=%d\\n", a[0], a[1]);
@@ -1127,7 +1469,7 @@ int main() {
     printf("\\ncalloc (zerado):\\n");
     printf("b[0]=%d, b[1]=%d, b[2]=%d\\n", b[0], b[1], b[2]);
     b[0] = 100;
-    printf("Após b[0]=100: %d\\n", b[0]);
+    printf("Depois de b[0]=100: %d\\n", b[0]);
 
     free(a);
     free(b);
@@ -1137,17 +1479,17 @@ int main() {
 #include <stdlib.h>
 
 int main() {
-    // rand e srand
+    // rand e srand: a mesma semente gera a mesma sequência
     srand(42);
-
-    printf("Números pseudo-aleatórios (seed=42):\\n");
+    printf("Números pseudoaleatórios (semente 42):\\n");
     for (int i = 0; i < 5; i++) {
-        printf("  rand() = %d\\n", rand() % 100);
+        printf("  rand() %% 100 = %d\\n", rand() % 100);
     }
 
-    // atoi
+    // atoi converte texto em número e para no primeiro caractere inválido
     printf("\\natoi e abs:\\n");
-    printf("atoi 123 = %d\\n", 123);
+    printf("atoi(\\"123\\") = %d\\n", atoi("123"));
+    printf("atoi(\\"42abc\\") = %d\\n", atoi("42abc"));
     printf("abs(-42) = %d\\n", abs(-42));
     printf("abs(42) = %d\\n", abs(42));
 
@@ -1157,29 +1499,27 @@ int main() {
     // ── string.h ─────────────────────────────────────────────────────
     'string-1': `#include <stdio.h>
 #include <string.h>
-#include <stdlib.h>
 
 int main() {
-    // Alocando buffer para strings
-    int *buf = (int*)malloc(64);
+    // Texto mora num vetor de char com espaço para o '\\0' do fim
+    char buf[64];
 
-    // strcpy e strlen
+    // strcpy e strlen (strlen devolve size_t: imprima com %zu)
     strcpy(buf, "Hello");
     printf("String: %s\\n", buf);
-    printf("Tamanho: %d\\n", strlen(buf));
+    printf("Tamanho: %zu\\n", strlen(buf));
 
-    // strcat
+    // strcat cola no fim; buf precisa ter espaço para o resultado
     strcat(buf, ", World!");
     printf("Concatenado: %s\\n", buf);
-    printf("Novo tamanho: %d\\n", strlen(buf));
+    printf("Novo tamanho: %zu\\n", strlen(buf));
 
-    // strcmp
+    // strcmp: negativo, zero ou positivo
     printf("\\nComparações:\\n");
-    printf("strcmp abc, abd = %d\\n", strcmp("abc", "abd"));
-    printf("strcmp abc, abc = %d\\n", strcmp("abc", "abc"));
-    printf("strcmp abd, abc = %d\\n", strcmp("abd", "abc"));
+    printf("strcmp(\\"abc\\", \\"abd\\") = %d\\n", strcmp("abc", "abd"));
+    printf("strcmp(\\"abc\\", \\"abc\\") = %d\\n", strcmp("abc", "abc"));
+    printf("strcmp(\\"abd\\", \\"abc\\") = %d\\n", strcmp("abd", "abc"));
 
-    free(buf);
     return 0;
 }`,
 
@@ -1280,26 +1620,27 @@ int main() {
 }`,
 };
 
-examplesDropdown.addEventListener('change', (event) => {
-    const selectedExample = event.target.value;
-    if (selectedExample && examples[selectedExample]) {
-        codeEditor.value = examples[selectedExample];
-        examplesDropdown.value = '';
-        // Avisa o painel de arquivos: um exemplo recém-carregado não é alteração do aluno
-        codeEditor.dispatchEvent(new CustomEvent('ifscee:conteudo-carregado'));
-    }
-});
+// Carrega um exemplo no editor (a confirmação de descarte fica no chrome.js)
+function carregaExemplo(nome) {
+    if (!examples[nome]) return false;
+    carregaNoEditor(examples[nome]);
+    return true;
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // Keyboard Shortcuts
 // ═══════════════════════════════════════════════════════════════════════
 
 document.addEventListener('keydown', (event) => {
-    // Atalhos não valem enquanto se digita num campo (entrada do programa, por exemplo)
+    // Com um diálogo aberto (exemplos, manual, confirmação), as teclas são dele (UI-13)
+    if (document.querySelector('dialog[open]')) return;
+    // Atalhos não valem enquanto se digita num campo (entrada do programa, velocidade)
     const alvo = event.target;
     if (alvo && alvo !== codeEditor && (alvo.tagName === 'INPUT' || alvo.tagName === 'TEXTAREA' || alvo.tagName === 'SELECT' || alvo.isContentEditable)) return;
-    if (codeEditor.style.display !== 'none') {
-        if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); btnPrepare.click(); }
+    // Espaço e Enter num botão focado acionam o próprio botão
+    if (alvo && (alvo.tagName === 'BUTTON' || alvo.tagName === 'A') && (event.key === ' ' || event.key === 'Enter')) return;
+    if (!emExecucao()) {
+        if ((event.ctrlKey || event.metaKey) && event.key === 'Enter') { event.preventDefault(); btnPrepare.click(); }
         return;
     }
     switch (event.key) {
@@ -1311,3 +1652,17 @@ document.addEventListener('keydown', (event) => {
         case 'End': if (!btnLast.disabled) { event.preventDefault(); btnLast.click(); } break;
     }
 });
+
+// Funções usadas pelo chrome.js (arquivos, exemplos, rascunho)
+window.IFSCeeEditor = {
+    carrega: carregaNoEditor,
+    carregaExemplo,
+    exemplos: examples,
+    saiDaExecucao,
+    emExecucao,
+    baixaArquivo,
+    mostraStatus,
+    atualiza: atualizaEditor,
+};
+
+atualizaEditor();

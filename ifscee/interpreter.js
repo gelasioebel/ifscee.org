@@ -58,6 +58,64 @@ const TAMANHOS_BASE = {
 
 const TIPOS_CHAR = new Set(['char', 'signed char', 'unsigned char']);
 
+// ═══════════════════════════════════════════════════════════════════════
+// Formatação exata de double, como a glibc: o valor binário é expandido em
+// decimal sem perda e só um empate exato arredonda para o dígito par.
+// (toFixed e toExponential arredondam empates para cima e passam a usar
+// notação científica a partir de 1e21.)
+// ═══════════════════════════════════════════════════════════════════════
+const visaoDouble = new DataView(new ArrayBuffer(8));
+
+// |v| = inteiro / 10^escala, exatamente (v finito)
+function decimalExato(v) {
+    visaoDouble.setFloat64(0, Math.abs(v));
+    const alto = visaoDouble.getUint32(0), baixo = visaoDouble.getUint32(4);
+    const expoenteBruto = (alto >>> 20) & 0x7FF;
+    let mantissa = (BigInt(alto & 0xFFFFF) << 32n) | BigInt(baixo);
+    let expoente;
+    if (expoenteBruto === 0) expoente = -1074; // subnormal
+    else { mantissa |= 1n << 52n; expoente = expoenteBruto - 1075; }
+    if (mantissa === 0n) return { inteiro: 0n, escala: 0 };
+    while (expoente < 0 && (mantissa & 1n) === 0n) { mantissa >>= 1n; expoente++; }
+    if (expoente >= 0) return { inteiro: mantissa << BigInt(expoente), escala: 0 };
+    return { inteiro: mantissa * 5n ** BigInt(-expoente), escala: -expoente };
+}
+
+// inteiro / 10^corte, arredondado para o par nos empates exatos
+function divideArredondando(inteiro, corte) {
+    if (corte <= 0) return inteiro * 10n ** BigInt(-corte);
+    const divisor = 10n ** BigInt(corte);
+    let n = inteiro / divisor;
+    const dobro = (inteiro % divisor) * 2n;
+    if (dobro > divisor || (dobro === divisor && (n & 1n) === 1n)) n += 1n;
+    return n;
+}
+
+const temSinalNegativo = (v) => v < 0 || Object.is(v, -0);
+
+// %f: precisao casas depois da vírgula
+function formataFixo(v, precisao) {
+    const { inteiro, escala } = decimalExato(v);
+    let s = divideArredondando(inteiro, escala - precisao).toString();
+    if (precisao > 0) {
+        s = s.padStart(precisao + 1, '0');
+        s = `${s.slice(0, -precisao)}.${s.slice(-precisao)}`;
+    }
+    return (temSinalNegativo(v) ? '-' : '') + s;
+}
+
+// Notação científica com 'significativos' dígitos: { digitos, expoente }
+function cientificaExata(v, significativos) {
+    const { inteiro, escala } = decimalExato(v);
+    if (inteiro === 0n) return { digitos: '0'.repeat(significativos), expoente: 0 };
+    const tamanho = inteiro.toString().length;
+    let expoente = tamanho - escala - 1;
+    let n = divideArredondando(inteiro, tamanho - significativos);
+    let digitos = n.toString();
+    if (digitos.length > significativos) { digitos = digitos.slice(0, significativos); expoente++; } // 9,99 → 10,0
+    return { digitos, expoente };
+}
+
 class TypeSystem {
     static structDefs = new Map();
 
@@ -97,10 +155,28 @@ class TypeSystem {
         return t.slice(0, i).trim();
     }
 
-    // Array decai para ponteiro para o primeiro elemento
+    // Array decai para ponteiro para o primeiro elemento; função, para ponteiro para função
     static decai(t) {
+        if (this.ehFuncao(t)) return t + ' *';
         if (!this.ehArray(t)) return t;
         return this.elementoDe(t) + ' *';
+    }
+
+    // Tipo de função: "int (int, int)"
+    static ehFuncao(t) {
+        if (!t || this.ehArray(t)) return false;
+        return /\)$/.test(this.limpa(t));
+    }
+
+    // Tipo devolvido por um tipo de função: "int * (char)" → "int *"
+    static tipoRetornoDeFuncao(t) {
+        const l = this.limpa(t);
+        let profundidade = 0;
+        for (let i = l.length - 1; i >= 0; i--) {
+            if (l[i] === ')') profundidade++;
+            else if (l[i] === '(') { profundidade--; if (profundidade === 0) return l.slice(0, i).trim(); }
+        }
+        return 'int';
     }
 
     static ehStruct(t) {
@@ -279,6 +355,7 @@ class TypeSystem {
 
 // Endereços de cada segmento: [início, fim)
 const SEGMENTOS = {
+    TEXTO: [100, 1000],      // endereços das funções, para ponteiros para função
     STACK: [1000, 1000000],
     HEAP: [1000000, 9000000],
     GLOBAL: [9000000, 10000000],
@@ -295,6 +372,7 @@ class MemoryManager {
         this.globalPointer = SEGMENTOS.GLOBAL[0];
         this.rodataPointer = SEGMENTOS.RODATA[0];
         this.pilhaDeAlocacoes = []; // endereços na stack, na ordem de alocação
+        this.blocosHeap = [];       // { inicio, fim, ativo, zerado, escritos }, em ordem de endereço
         this.diario = [];           // {e, a, d} para a RAM; {m, a, d} para metadados
     }
 
@@ -302,6 +380,10 @@ class MemoryManager {
 
     poe(endereco, valor) {
         if (valor === undefined) valor = null;
+        if (endereco >= SEGMENTOS.HEAP[0] && endereco < SEGMENTOS.HEAP[1]) {
+            const bloco = this.blocoHeapEm(endereco);
+            if (bloco) bloco.escritos.add(endereco);
+        }
         const antes = this.ram.get(endereco);
         this.ram.set(endereco, valor);
         this.diario.push({ e: endereco, a: antes, d: valor });
@@ -432,30 +514,60 @@ class MemoryManager {
     // Compatibilidade com o código antigo
     freeStackRange(start) { this.liberaPilha(start); }
 
-    allocateHeap(tamanho) {
+    // Bloco do heap: os bytes só entram no Map quando são escritos, então malloc grande não trava
+    allocateHeap(tamanho, zerado = false, nome = null) {
         if (!(tamanho > 0)) return 0;
         tamanho = Math.trunc(tamanho);
         const endereco = this.reserva('HEAP', tamanho, 16);
         if (endereco === null) return 0; // heap esgotado: malloc devolve NULL
-        for (let k = 0; k < tamanho; k++) this.poe(endereco + k, null);
+        this.blocosHeap.push({ inicio: endereco, fim: endereco + tamanho, ativo: true, zerado, escritos: new Set() });
         this.poeMeta(endereco, {
-            region: 'HEAP', name: `malloc(${tamanho})`, type: 'void', tipoCompleto: `char[${tamanho}]`,
+            region: 'HEAP', name: nome || `${zerado ? 'calloc' : 'malloc'}(${tamanho})`, type: 'void', tipoCompleto: `char[${tamanho}]`,
             isArray: true, dimensions: [tamanho], totalLength: tamanho, byteSize: 1,
-            tamanhoBloco: tamanho, tamanhoTotal: tamanho, active: true,
+            tamanhoBloco: tamanho, tamanhoTotal: tamanho, active: true, zerado, interno: !!nome,
         });
         return endereco;
+    }
+
+    // Bloco do heap que contém o endereço (busca binária: os blocos vêm em ordem)
+    blocoHeapEm(endereco) {
+        const blocos = this.blocosHeap;
+        let a = 0, b = blocos.length - 1;
+        while (a <= b) {
+            const m = (a + b) >> 1;
+            if (endereco < blocos[m].inicio) b = m - 1;
+            else if (endereco >= blocos[m].fim) a = m + 1;
+            else return blocos[m];
+        }
+        return null;
+    }
+
+    blocoHeapAtivoEm(endereco) {
+        if (endereco < SEGMENTOS.HEAP[0] || endereco >= SEGMENTOS.HEAP[1]) return null;
+        const bloco = this.blocoHeapEm(endereco);
+        return bloco && bloco.ativo ? bloco : null;
+    }
+
+    // O endereço pertence a alguma variável ou bloco vivo?
+    existe(endereco) {
+        return this.ram.has(endereco) || !!this.blocoHeapAtivoEm(endereco);
     }
 
     freeHeapRange(endereco) {
         const meta = this.allocations.get(endereco);
         if (!meta || meta.region !== 'HEAP') return false;
-        for (let k = 0; k < meta.tamanhoBloco; k++) this.tira(endereco + k);
+        const bloco = this.blocoHeapEm(endereco);
+        if (bloco) {
+            for (const e of bloco.escritos) this.tira(e);
+            bloco.escritos.clear();
+            bloco.ativo = false;
+        }
         this.poeMeta(endereco, { ...meta, active: false, liberado: true });
         return true;
     }
 
-    allocateStringLiteral(texto) {
-        const bytes = codificaUtf8(texto);
+    allocateStringLiteral(texto, bytesProntos = null) {
+        const bytes = bytesProntos || codificaUtf8(texto);
         const endereco = this.reserva('RODATA', bytes.length + 1);
         for (let k = 0; k < bytes.length; k++) this.poe(endereco + k, comoChar(bytes[k]));
         this.poe(endereco + bytes.length, 0);
@@ -469,17 +581,32 @@ class MemoryManager {
         return endereco;
     }
 
+    // Literal largo L"...": um int por caractere
+    allocateWideLiteral(texto, codigos) {
+        const endereco = this.reserva('RODATA', (codigos.length + 1) * 4, 4);
+        for (let k = 0; k < codigos.length; k++) this.poe(endereco + k * 4, codigos[k]);
+        this.poe(endereco + codigos.length * 4, 0);
+        this.poeMeta(endereco, {
+            region: 'RODATA', name: `L"${texto.length > 20 ? texto.substring(0, 20) + '...' : texto}"`, type: 'int',
+            tipoCompleto: `int[${codigos.length + 1}]`, isArray: true, dimensions: [codigos.length + 1],
+            totalLength: codigos.length + 1, byteSize: 4, tamanhoTotal: (codigos.length + 1) * 4, active: true, isConst: true,
+        });
+        return endereco;
+    }
+
     // ── Leitura e escrita ────────────────────────────────────────────
 
     read(endereco) {
         if (!this.ram.has(endereco)) {
+            const bloco = this.blocoHeapAtivoEm(endereco);
+            if (bloco) return bloco.zerado ? 0 : null;
             throw new Error(`⚠️ SEGMENTATION FAULT: leitura no endereço ${endereco} (0x${Number(endereco).toString(16).toUpperCase()}).\n${this.getAllocationInfo(endereco)}`);
         }
         return this.ram.get(endereco);
     }
 
     write(endereco, valor) {
-        if (!this.ram.has(endereco)) {
+        if (!this.ram.has(endereco) && !this.blocoHeapAtivoEm(endereco)) {
             throw new Error(`⚠️ SEGMENTATION FAULT: escrita no endereço ${endereco} (0x${Number(endereco).toString(16).toUpperCase()}).\n${this.getAllocationInfo(endereco)}`);
         }
         if (endereco >= SEGMENTOS.RODATA[0]) {
@@ -491,13 +618,13 @@ class MemoryManager {
     // Bytes de uma string C até o terminador
     leBytes(endereco, limite = 1 << 20) {
         if (endereco === 0 || endereco === null) throw new Error('⚠️ NULL POINTER DEREFERENCE: string em ponteiro nulo.');
-        if (!this.ram.has(endereco)) {
+        if (!this.existe(endereco)) {
             throw new Error(`⚠️ SEGMENTATION FAULT: string no endereço ${endereco}, que não pertence a nenhuma variável.\n${this.getAllocationInfo(endereco)}`);
         }
         const bytes = [];
         let e = endereco;
-        while (bytes.length < limite && this.ram.has(e)) {
-            const v = this.ram.get(e++);
+        while (bytes.length < limite && this.existe(e)) {
+            const v = this.read(e++);
             if (v === null) break;
             const b = typeof v === 'string' ? v.charCodeAt(0) : Number(v);
             if (b === 0) break;
@@ -518,8 +645,11 @@ class MemoryManager {
 
     // Copia os escalares de um objeto para outro do mesmo tipo
     copiaBytes(destino, origem, tamanho) {
+        const blocoOrigem = this.blocoHeapAtivoEm(origem);
         for (let k = 0; k < tamanho; k++) {
-            if (this.ram.has(origem + k) && this.ram.has(destino + k)) this.write(destino + k, this.ram.get(origem + k));
+            if (!this.existe(destino + k)) continue;
+            if (this.ram.has(origem + k)) this.write(destino + k, this.ram.get(origem + k));
+            else if (blocoOrigem && blocoOrigem.zerado && origem + k < blocoOrigem.fim) this.write(destino + k, 0);
         }
     }
 
@@ -655,19 +785,22 @@ const FLUXOS = { stdin: 0xF1, stdout: 0xF2, stderr: 0xF3 };
 
 // Tipo de retorno das funções da biblioteca, para as contas com tipo
 const RETORNOS_NATIVOS = {
-    'void *': ['malloc', 'calloc', 'realloc', 'fopen'],
-    'char *': ['strcpy', 'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr', 'strstr', 'gets', 'fgets', 'strdup', 'setlocale'],
+    'void *': ['malloc', 'calloc', 'realloc', 'fopen', 'bsearch'],
+    'char *': ['strcpy', 'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr', 'strstr', 'gets', 'fgets', 'strdup', 'setlocale', 'strtok'],
     'unsigned long': ['strlen'],
     'long': ['atol', 'strtol', 'labs', 'time', 'clock'],
     'double': ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'log10', 'log2', 'sqrt', 'cbrt',
         'ceil', 'floor', 'fabs', 'round', 'trunc', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'atof', 'strtod', 'difftime'],
-    'void': ['free', 'srand', 'exit', 'abort', 'assert', 'perror'],
+    'void': ['free', 'srand', 'exit', 'abort', 'assert', 'perror', 'qsort'],
 };
 
 class IFSCeeInterpreter {
     constructor(ast, opcoes = {}) {
         this.ast = ast;
-        TypeSystem.structDefs = new Map(); // limpa entre execuções
+        // Cada execução tem as próprias structs; interpret() as instala no
+        // TypeSystem antes de cada passo, então duas execuções não se misturam
+        this.structDefs = new Map();
+        TypeSystem.structDefs = this.structDefs;
         this.memory = new MemoryManager();
         this.escopoNativo = new Environment(this.memory);
         this.globalScope = new Environment(this.memory, this.escopoNativo);
@@ -678,6 +811,9 @@ class IFSCeeInterpreter {
         this.tiposCache = new WeakMap();         // nó da AST → tipo
         this.estaticos = new WeakMap();          // declaração static → endereço
         this.avisosDados = new Set();
+        this.enderecosDeFuncao = new Map();      // função → endereço
+        this.funcoesPorEndereco = new Map();     // endereço → função
+        this.estadoStrtok = 0;
 
         // Entrada padrão (bytes) e saída em UTF-8
         this.entrada = codificaUtf8(opcoes.entrada || '');
@@ -727,6 +863,15 @@ class IFSCeeInterpreter {
         if (this.avisosDados.has(chave)) return;
         this.avisosDados.add(chave);
         yield { type: 'AVISO', mensagem };
+    }
+
+    // Blocos do heap que o programa não liberou
+    *relataVazamentos() {
+        const blocos = [...this.memory.allocations.entries()].filter(([, m]) => m.region === 'HEAP' && m.active && !m.interno);
+        if (blocos.length === 0) return;
+        const total = blocos.reduce((soma, [, m]) => soma + m.tamanhoBloco, 0);
+        const lista = blocos.slice(0, 4).map(([e, m]) => `${m.name} em ${e}`).join(', ');
+        yield* this.avisa('vazamento', `Vazamento de memória: ${blocos.length} bloco(s), ${total} bytes no total, continuam alocados no fim do programa (${lista}${blocos.length > 4 ? ', ...' : ''}). Cada malloc, calloc ou realloc precisa de um free().`);
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -833,12 +978,19 @@ class IFSCeeInterpreter {
         this.registraConstante('stderr', FLUXOS.stderr, 'void *');
 
         // ─── stdlib.h ─────────────────────────────────────────────────
-        nativa('malloc', function* (args, i) { return i.memory.allocateHeap(args[0]); });
+        const avisaHeapCheio = function* (i, tamanho) {
+            yield* i.avisa('heap-cheio', `Um pedido de ${tamanho} bytes ao heap devolveu NULL: o heap do IFSCee tem 8 MB. Confira o tamanho pedido e sempre teste se o ponteiro é NULL.`);
+        };
+        nativa('malloc', function* (args, i) {
+            const endereco = i.memory.allocateHeap(args[0]);
+            if (!endereco && args[0] > 0) yield* avisaHeapCheio(i, args[0]);
+            return endereco;
+        });
 
         nativa('calloc', function* (args, i) {
             const total = (args[0] || 0) * (args[1] || 0);
-            const endereco = i.memory.allocateHeap(total);
-            for (let k = 0; endereco && k < total; k++) i.memory.write(endereco + k, 0);
+            const endereco = i.memory.allocateHeap(total, true);
+            if (!endereco && total > 0) yield* avisaHeapCheio(i, total);
             return endereco;
         });
 
@@ -852,7 +1004,7 @@ class IFSCeeInterpreter {
                 throw new Error('⚠️ realloc() recebeu um ponteiro que não veio de malloc/calloc/realloc ou já foi liberado.');
             }
             const novo = i.memory.allocateHeap(tamanho);
-            if (!novo) return 0;
+            if (!novo) { yield* avisaHeapCheio(i, tamanho); return 0; }
             i.memory.copiaBytes(novo, antigo, Math.min(meta.tamanhoBloco, tamanho));
             i.memory.freeHeapRange(antigo);
             return novo;
@@ -909,6 +1061,7 @@ class IFSCeeInterpreter {
         nativa('exit', function* (args, i) {
             const codigo = TypeSystem.cast(args[0] || 0, 'int');
             yield* i.esvaziaSaida();
+            yield* i.relataVazamentos();
             yield { type: 'PROGRAM_END', exitCode: codigo, previousLine: i.lastLine, memory: i.memory, pos: i.posicaoMemoria };
             throw new Error(`__EXIT_${codigo}__`);
         });
@@ -922,29 +1075,33 @@ class IFSCeeInterpreter {
         });
 
         // ─── stdio.h: saída ───────────────────────────────────────────
-        nativa('printf', function* (args, i) {
+        nativa('printf', function* (args, i, no, env) {
             if (args.length === 0) return 0;
+            yield* i.verificaFormato(no, env, 0, 'printf');
             const saida = i.formatPrintf(args, i);
             yield* i.imprime(saida);
             return saida.length;
         });
 
-        nativa('fprintf', function* (args, i) {
+        nativa('fprintf', function* (args, i, no, env) {
             if (args.length < 2) return 0;
+            yield* i.verificaFormato(no, env, 1, 'fprintf');
             const saida = i.formatPrintf(args.slice(1), i);
             yield* i.imprime(saida, fluxoDe(args[0]));
             return saida.length;
         });
 
-        nativa('sprintf', function* (args, i) {
+        nativa('sprintf', function* (args, i, no, env) {
             if (args.length < 2) return 0;
+            yield* i.verificaFormato(no, env, 1, 'sprintf');
             const saida = i.formatPrintf(args.slice(1), i);
             i.memory.escreveBytes(args[0], binarioParaBytes(saida), true);
             return saida.length;
         });
 
-        nativa('snprintf', function* (args, i) {
+        nativa('snprintf', function* (args, i, no, env) {
             if (args.length < 3) return 0;
+            yield* i.verificaFormato(no, env, 2, 'snprintf');
             const saida = i.formatPrintf(args.slice(2), i);
             const limite = args[1] || 0;
             if (limite > 0) i.memory.escreveBytes(args[0], binarioParaBytes(saida.substring(0, limite - 1)), true);
@@ -1108,8 +1265,8 @@ class IFSCeeInterpreter {
         nativa('memmove', function* (args, i) {
             const n = args[2] || 0;
             const copia = [];
-            for (let k = 0; k < n; k++) copia.push(i.memory.ram.has(args[1] + k) ? i.memory.ram.get(args[1] + k) : undefined);
-            for (let k = 0; k < n; k++) if (copia[k] !== undefined && i.memory.ram.has(args[0] + k)) i.memory.write(args[0] + k, copia[k]);
+            for (let k = 0; k < n; k++) copia.push(i.memory.existe(args[1] + k) ? i.memory.read(args[1] + k) : undefined);
+            for (let k = 0; k < n; k++) if (copia[k] !== undefined && i.memory.existe(args[0] + k)) i.memory.write(args[0] + k, copia[k]);
             return args[0];
         });
 
@@ -1117,8 +1274,9 @@ class IFSCeeInterpreter {
             const endereco = args[0], n = args[2] || 0;
             const byte = Math.trunc(args[1]) & 0xFF;
             for (let k = 0; k < n; k++) {
-                if (!i.memory.ram.has(endereco + k)) continue;
+                if (!i.memory.existe(endereco + k)) continue;
                 const tipo = i.tipoDoEscalarEm(endereco + k);
+                if (!tipo && i.memory.blocoHeapAtivoEm(endereco + k) && i.memory.allocations.get(i.memory.blocoHeapAtivoEm(endereco + k).inicio).tipado) continue;
                 let valor = byte;
                 if (tipo && !TypeSystem.ehChar(tipo) && byte !== 0) {
                     let v = 0;
@@ -1141,6 +1299,72 @@ class IFSCeeInterpreter {
             return 0;
         });
 
+        // Chama a função de comparação recebida por ponteiro (qsort, bsearch)
+        const comparadorDe = (i, endereco, no, nome) => {
+            const funcao = i.funcoesPorEndereco.get(endereco);
+            if (!funcao) throw new Error(`[Linha ${no.line}] ⚠️ ${nome}: o último argumento precisa ser uma função de comparação, como int compara(const void *a, const void *b).`);
+            return function* (a, b) {
+                const r = funcao.type === 'BuiltIn' ? yield* funcao.execute([a, b], i, no, null) : yield* i.chamaFuncao(funcao, [a, b], no);
+                return TypeSystem.cast(r, 'int');
+            };
+        };
+
+        // qsort por intercalação (estável): n log n chamadas da comparação
+        nativa('qsort', function* (args, i, no) {
+            const [base, n, tamanho] = args;
+            const compara = comparadorDe(i, args[3], no, 'qsort');
+            if (!(n > 1) || !(tamanho > 0)) return null;
+            const auxiliar = i.memory.allocateHeap(n * tamanho, false, '(área de trabalho do qsort)');
+            if (!auxiliar) throw new Error(`[Linha ${no.line}] ⚠️ qsort: não há memória para ordenar ${n} elementos.`);
+            const copia = (destino, origem) => i.memory.copiaBytes(destino, origem, tamanho);
+            let origem = base, destino = auxiliar;
+            for (let largura = 1; largura < n; largura *= 2) {
+                for (let inicio = 0; inicio < n; inicio += 2 * largura) {
+                    const meio = Math.min(inicio + largura, n), fim = Math.min(inicio + 2 * largura, n);
+                    let a = inicio, b = meio, k = inicio;
+                    while (a < meio && b < fim) {
+                        const r = yield* compara(origem + a * tamanho, origem + b * tamanho);
+                        if (r <= 0) copia(destino + (k++) * tamanho, origem + (a++) * tamanho);
+                        else copia(destino + (k++) * tamanho, origem + (b++) * tamanho);
+                    }
+                    while (a < meio) copia(destino + (k++) * tamanho, origem + (a++) * tamanho);
+                    while (b < fim) copia(destino + (k++) * tamanho, origem + (b++) * tamanho);
+                }
+                [origem, destino] = [destino, origem];
+            }
+            if (origem !== base) for (let k = 0; k < n; k++) copia(base + k * tamanho, origem + k * tamanho);
+            i.memory.freeHeapRange(auxiliar);
+            yield i.eventoMemoria();
+            return null;
+        });
+
+        nativa('bsearch', function* (args, i, no) {
+            const [chave, base, n, tamanho] = args;
+            const compara = comparadorDe(i, args[4], no, 'bsearch');
+            let a = 0, b = n - 1;
+            while (a <= b) {
+                const m = (a + b) >> 1;
+                const r = yield* compara(chave, base + m * tamanho);
+                if (r === 0) return base + m * tamanho;
+                if (r < 0) b = m - 1; else a = m + 1;
+            }
+            return 0;
+        });
+
+        nativa('strtok', function* (args, i) {
+            let p = args[0] || i.estadoStrtok;
+            if (!p) return 0;
+            const separadores = new Set(bytesDe(args[1]));
+            const byteEm = (e) => (Number(i.memory.read(e)) || 0) & 0xFF;
+            while (byteEm(p) !== 0 && separadores.has(byteEm(p))) p++;
+            if (byteEm(p) === 0) { i.estadoStrtok = 0; return 0; }
+            const inicio = p;
+            while (byteEm(p) !== 0 && !separadores.has(byteEm(p))) p++;
+            if (byteEm(p) === 0) i.estadoStrtok = 0;
+            else { i.memory.write(p, 0); i.estadoStrtok = p + 1; }
+            return inicio;
+        });
+
         // ─── math.h ───────────────────────────────────────────────────
         const arredonda = (x) => (x < 0 ? -Math.round(-x) : Math.round(x)); // metade para longe do zero
         const umArgumento = {
@@ -1148,13 +1372,22 @@ class IFSCeeInterpreter {
             exp: Math.exp, log: Math.log, log10: Math.log10, log2: Math.log2, sqrt: Math.sqrt, cbrt: Math.cbrt,
             ceil: Math.ceil, floor: Math.floor, fabs: Math.abs, round: arredonda, trunc: Math.trunc,
         };
-        for (const [nome, fn] of Object.entries(umArgumento)) nativa(nome, function* (args) { return fn(args[0] || 0); });
-        nativa('pow', function* (args) { return Math.pow(args[0] || 0, args[1] || 0); });
-        nativa('atan2', function* (args) { return Math.atan2(args[0] || 0, args[1] || 0); });
-        nativa('fmod', function* (args) { return (args[0] || 0) % (args[1]); });
-        nativa('hypot', function* (args) { return Math.hypot(args[0] || 0, args[1] || 0); });
-        nativa('fmin', function* (args) { return Math.min(args[0], args[1]); });
-        nativa('fmax', function* (args) { return Math.max(args[0], args[1]); });
+        // 'x || 0' trocaria NaN por 0: fabs(sqrt(-1)) daria 0 em vez de nan
+        const real = (v) => (v === null || v === undefined ? 0 : Number(v));
+        for (const [nome, fn] of Object.entries(umArgumento)) nativa(nome, function* (args) { return fn(real(args[0])); });
+        nativa('pow', function* (args) { return Math.pow(real(args[0]), real(args[1])); });
+        nativa('atan2', function* (args) { return Math.atan2(real(args[0]), real(args[1])); });
+        nativa('fmod', function* (args) { return real(args[0]) % real(args[1]); });
+        nativa('hypot', function* (args) { return Math.hypot(real(args[0]), real(args[1])); });
+        // fmin e fmax ignoram um NaN e devolvem o outro valor, como no C99
+        const semNaN = (fn) => function* (args) {
+            const a = real(args[0]), b = real(args[1]);
+            if (Number.isNaN(a)) return b;
+            if (Number.isNaN(b)) return a;
+            return fn(a, b);
+        };
+        nativa('fmin', semNaN(Math.min));
+        nativa('fmax', semNaN(Math.max));
 
         // ─── ctype.h ──────────────────────────────────────────────────
         const classe = (fn) => function* (args) { return fn(Math.trunc(args[0] || 0)) ? 1 : 0; };
@@ -1280,14 +1513,14 @@ class IFSCeeInterpreter {
                 }
                 case 'f': case 'F': {
                     const v = Number(valor);
-                    texto = Number.isFinite(v) ? v.toFixed(precisao >= 0 ? precisao : 6) : this.naoFinito(v, especificador === 'F');
+                    texto = Number.isFinite(v) ? formataFixo(v, precisao >= 0 ? precisao : 6) : this.naoFinito(v, especificador === 'F');
                     if (flags.includes('#') && precisao === 0 && Number.isFinite(v)) texto += '.';
                     texto = this.sinalDeFlutuante(texto, v, flags);
                     ehNumero = Number.isFinite(v); argIndex++; break;
                 }
                 case 'e': case 'E': {
                     const v = Number(valor);
-                    texto = this.formataExpoente(v, precisao >= 0 ? precisao : 6, especificador === 'E');
+                    texto = this.formataExpoente(v, precisao >= 0 ? precisao : 6, especificador === 'E', flags.includes('#'));
                     texto = this.sinalDeFlutuante(texto, v, flags);
                     ehNumero = Number.isFinite(v); argIndex++; break;
                 }
@@ -1330,6 +1563,65 @@ class IFSCeeInterpreter {
         return saida;
     }
 
+    // Confere o formato do printf com os tipos dos argumentos, como o gcc -Wall
+    *verificaFormato(no, env, indiceFormato, funcao) {
+        if (!no || !env || !no.arguments) return;
+        const formatoNo = no.arguments[indiceFormato];
+        if (!formatoNo || formatoNo.type !== 'Literal' || formatoNo.rawType !== 'STRING') return;
+        const fmt = formatoNo.value;
+        const conversoes = [];
+        for (let j = 0; j < fmt.length; j++) {
+            if (fmt[j] !== '%') continue;
+            j++;
+            while (j < fmt.length && '-+0 #'.includes(fmt[j])) j++;
+            if (fmt[j] === '*') { conversoes.push({ esp: '*' }); j++; } else while (fmt[j] >= '0' && fmt[j] <= '9') j++;
+            if (fmt[j] === '.') { j++; if (fmt[j] === '*') { conversoes.push({ esp: '*' }); j++; } else while (fmt[j] >= '0' && fmt[j] <= '9') j++; }
+            let comprimento = '';
+            while (j < fmt.length && 'hlLqjzt'.includes(fmt[j])) comprimento += fmt[j++];
+            if (fmt[j] === '%' || fmt[j] === undefined) continue;
+            conversoes.push({ esp: fmt[j], comprimento });
+        }
+        const argumentos = no.arguments.slice(indiceFormato + 1);
+        const problemas = [];
+        if (conversoes.length > argumentos.length) {
+            problemas.push(`o formato pede ${conversoes.length} valor(es), mas a chamada passa ${argumentos.length}; o que falta sai como lixo no gcc (aqui, 0)`);
+        } else if (conversoes.length < argumentos.length) {
+            problemas.push(`a chamada passa ${argumentos.length} valor(es), mas o formato usa só ${conversoes.length}; os extras são ignorados`);
+        }
+        conversoes.forEach((c, k) => {
+            const arg = argumentos[k];
+            if (!arg) return;
+            let tipo;
+            try { tipo = TypeSystem.decai(this.tipoDe(arg, env)); } catch (e) { return; }
+            const nomeDoTipo = TypeSystem.limpa(tipo);
+            const qual = `o ${k + 1}º valor`;
+            if ('diouxXc*'.includes(c.esp)) {
+                if (TypeSystem.ehFloat(tipo)) problemas.push(`%${c.comprimento || ''}${c.esp} espera um inteiro, mas ${qual} é ${nomeDoTipo}; o gcc imprime lixo (aqui, a parte inteira). Use %f para float e double`);
+                else if (TypeSystem.ehPonteiro(tipo)) problemas.push(`%${c.esp} espera um inteiro, mas ${qual} é um ponteiro (${nomeDoTipo})${TypeSystem.ehChar(TypeSystem.apontado(tipo)) ? '; para strings, use %s' : '; para endereços, use %p'}`);
+                else if (c.esp !== 'c' && c.esp !== '*' && TypeSystem.ehInteiro(tipo)) {
+                    // Tamanho: %d e %u leem 4 bytes; %ld, %lld, %zu leem 8 (char e short viram int)
+                    const esperado = /^(l|ll|q|j|z|t)$/.test(c.comprimento || '') ? 8 : 4;
+                    const real = Math.max(4, TypeSystem.getSize(tipo));
+                    if (esperado !== real) {
+                        const semSinal = nomeDoTipo.startsWith('unsigned');
+                        let sugestao = semSinal ? '%u' : '%d';
+                        if (real === 8 && nomeDoTipo.includes('long long')) sugestao = semSinal ? '%llu' : '%lld';
+                        else if (real === 8) sugestao = semSinal ? '%zu (ou %lu)' : '%ld';
+                        problemas.push(`%${c.comprimento || ''}${c.esp} espera ${esperado === 8 ? 'um inteiro de 8 bytes' : 'int'}, mas ${qual} é ${nomeDoTipo}; use ${sugestao}`);
+                    }
+                }
+            } else if ('fFeEgGaA'.includes(c.esp)) {
+                if (TypeSystem.ehInteiro(tipo)) problemas.push(`%${c.esp} espera double, mas ${qual} é ${nomeDoTipo}; o gcc imprime lixo (aqui, o valor convertido). Use %d para inteiros ou converta com (double)`);
+                else if (TypeSystem.ehPonteiro(tipo)) problemas.push(`%${c.esp} espera double, mas ${qual} é um ponteiro (${nomeDoTipo})`);
+            } else if (c.esp === 's') {
+                if (!TypeSystem.ehPonteiro(tipo)) problemas.push(`%s espera uma string (char *), mas ${qual} é ${nomeDoTipo}${TypeSystem.ehInteiro(tipo) ? '; para um caractere, use %c' : ''}`);
+            } else if (c.esp === 'p') {
+                if (!TypeSystem.ehPonteiro(tipo)) problemas.push(`%p espera um ponteiro, mas ${qual} é ${nomeDoTipo}`);
+            }
+        });
+        for (const problema of problemas) yield* this.avisa(`formato:${no.line}:${problema}`, `[Linha ${no.line}] ${funcao}: ${problema}.`);
+    }
+
     formataInteiro(digitos, precisao) {
         if (precisao === 0 && digitos === '0') return '';
         return precisao > digitos.length ? digitos.padStart(precisao, '0') : digitos;
@@ -1348,17 +1640,20 @@ class IFSCeeInterpreter {
     }
 
     // %e com pelo menos dois dígitos no expoente, como no C: 1.234500e+03
-    formataExpoente(v, precisao, maiusculo) {
+    formataExpoente(v, precisao, maiusculo, alternativo = false) {
         if (!Number.isFinite(v)) return this.naoFinito(v, maiusculo);
-        const t = v.toExponential(precisao).replace(/e([+-])(\d)$/, 'e$10$2');
+        const { digitos, expoente } = cientificaExata(v, precisao + 1);
+        const mantissa = digitos[0] + (precisao > 0 || alternativo ? '.' : '') + digitos.slice(1);
+        const t = `${temSinalNegativo(v) ? '-' : ''}${mantissa}e${expoente < 0 ? '-' : '+'}${String(Math.abs(expoente)).padStart(2, '0')}`;
         return maiusculo ? t.toUpperCase() : t;
     }
 
     formataG(v, precisao, maiusculo, alternativo) {
         if (!Number.isFinite(v)) return this.naoFinito(v, maiusculo);
         const p = precisao < 0 ? 6 : (precisao === 0 ? 1 : precisao);
-        const expoente = v === 0 ? 0 : parseInt(v.toExponential(p - 1).split('e')[1], 10);
-        let t = (p > expoente && expoente >= -4) ? v.toFixed(p - 1 - expoente) : this.formataExpoente(v, p - 1, false);
+        const { expoente } = cientificaExata(v, p);
+        let t = (p > expoente && expoente >= -4) ? formataFixo(v, p - 1 - expoente) : this.formataExpoente(v, p - 1, false, alternativo);
+        if (alternativo && !t.includes('.') && !t.includes('e')) t += '.';
         if (!alternativo) {
             if (t.includes('e')) t = t.replace(/\.?0+e/, 'e');
             else if (t.includes('.')) t = t.replace(/\.?0+$/, '');
@@ -1523,7 +1818,21 @@ class IFSCeeInterpreter {
     // Execução
     // ═══════════════════════════════════════════════════════════════════
 
-    *interpret() {
+    interpret() {
+        const interno = this.executa();
+        const self = this;
+        return (function* () {
+            let resposta;
+            for (;;) {
+                TypeSystem.structDefs = self.structDefs;
+                const r = resposta === undefined ? interno.next() : interno.next(resposta);
+                if (r.done) return r.value;
+                resposta = yield r.value;
+            }
+        })();
+    }
+
+    *executa() {
         try {
             yield* this.visitProgram(this.ast, this.globalScope);
         } catch (e) {
@@ -1620,6 +1929,7 @@ class IFSCeeInterpreter {
         const r = yield* this.visitBlock(main.body, escopoMain);
         const exitCode = (r && r.type === 'RETURN' && r.value !== null && r.value !== undefined) ? TypeSystem.cast(r.value, 'int') : 0;
         yield* this.esvaziaSaida();
+        yield* this.relataVazamentos();
         yield { type: 'PROGRAM_END', exitCode, previousLine: this.lastLine, memory: this.memory, pos: this.posicaoMemoria };
         return exitCode;
     }
@@ -1765,11 +2075,11 @@ class IFSCeeInterpreter {
 
     // int v[] = {1, 2, 3} → 3;  char s[] = "abc" → 4
     inferePrimeiraDimensao(init, tipoElemento, dims, env) {
-        if (init.type === 'Literal' && init.rawType === 'STRING') return codificaUtf8(init.value).length + 1;
+        if (init.type === 'Literal' && init.rawType === 'STRING') return this.unidadesDoLiteral(init).length + 1;
         if (init.type !== 'StructInitializer') throw new Error(`[Linha ${init.line}] ⚠️ Inicializador inválido para array: use { ... }.`);
         const valores = init.values;
         if (valores.length === 1 && valores[0].value.type === 'Literal' && valores[0].value.rawType === 'STRING' && TypeSystem.ehChar(tipoElemento) && dims.length === 1) {
-            return codificaUtf8(valores[0].value.value).length + 1;
+            return this.unidadesDoLiteral(valores[0].value).length + 1;
         }
         const porElemento = dims.slice(1).reduce((x, y) => x * y, 1);
         const temChaves = valores.some((v) => v.value.type === 'StructInitializer' || (v.value.type === 'Literal' && v.value.rawType === 'STRING' && dims.length > 1));
@@ -1812,8 +2122,8 @@ class IFSCeeInterpreter {
     *inicializa(endereco, tipo, init, env) {
         if (TypeSystem.ehArray(tipo)) {
             const elem = TypeSystem.elementoDe(tipo);
-            if (init.type === 'Literal' && init.rawType === 'STRING' && TypeSystem.ehChar(elem)) {
-                this.escreveStringEmArray(endereco, tipo, init.value);
+            if (init.type === 'Literal' && init.rawType === 'STRING' && (TypeSystem.ehChar(elem) || (init.ehLargo && TypeSystem.ehInteiro(elem)))) {
+                this.escreveStringEmArray(endereco, tipo, init);
                 return;
             }
             if (init.type !== 'StructInitializer') throw new Error(`[Linha ${init.line}] ⚠️ INICIALIZADOR INVÁLIDO: um array se inicializa com { ... }${TypeSystem.ehChar(elem) ? ' ou com uma string' : ''}.`);
@@ -1845,10 +2155,21 @@ class IFSCeeInterpreter {
         return convertido;
     }
 
-    escreveStringEmArray(endereco, tipo, texto) {
+    // Bytes (ou códigos, se for literal largo) de um literal de string
+    unidadesDoLiteral(no) {
+        if (no.ehLargo) return no.codigos || [...no.value].map((c) => c.codePointAt(0));
+        return no.bytes || codificaUtf8(no.value);
+    }
+
+    escreveStringEmArray(endereco, tipo, literal) {
         const n = TypeSystem.dimsDe(tipo).dims[0];
-        const bytes = codificaUtf8(texto);
-        for (let k = 0; k < n; k++) this.memory.write(endereco + k, k < bytes.length ? comoChar(bytes[k]) : 0);
+        const elemento = TypeSystem.elementoDe(tipo);
+        const tamanho = TypeSystem.getSize(elemento);
+        const unidades = typeof literal === 'string' ? codificaUtf8(literal) : this.unidadesDoLiteral(literal);
+        for (let k = 0; k < n; k++) {
+            const v = k < unidades.length ? unidades[k] : 0;
+            this.memory.write(endereco + k * tamanho, TypeSystem.ehChar(elemento) ? comoChar(v) : TypeSystem.cast(v, elemento));
+        }
     }
 
     // Preenche um array ou struct consumindo itens da fila (com chaves opcionais, como em C)
@@ -1903,7 +2224,7 @@ class IFSCeeInterpreter {
         if (TypeSystem.ehArray(tipo)) {
             if (valorNo.type === 'Literal' && valorNo.rawType === 'STRING' && TypeSystem.ehChar(TypeSystem.elementoDe(tipo))) {
                 fila.i++;
-                this.escreveStringEmArray(endereco, tipo, valorNo.value);
+                this.escreveStringEmArray(endereco, tipo, valorNo);
                 return;
             }
             // Sem chaves: o subarray consome os próximos itens
@@ -1971,11 +2292,15 @@ class IFSCeeInterpreter {
     calculaTipo(no, env) {
         switch (no.type) {
             case 'Literal':
-                if (no.rawType === 'STRING') return `char[${codificaUtf8(no.value).length + 1}]`;
+                if (no.rawType === 'STRING') return no.ehLargo ? `int[${this.unidadesDoLiteral(no).length + 1}]` : `char[${this.unidadesDoLiteral(no).length + 1}]`;
                 return no.tipo || (Number.isInteger(no.value) ? 'int' : 'double');
             case 'Identifier': {
                 const s = env.resolveAddress(no.name);
-                if (typeof s === 'object') return s.tipo || 'int';
+                if (s && typeof s === 'object') {
+                    if (s.type === 'FunctionDeclaration') return `${s.returnType} (${s.params.map((p) => p.type).join(', ')})`;
+                    if (s.type === 'BuiltIn') return `${s.tipoRetorno || 'int'} (...)`;
+                    return s.tipo || 'int';
+                }
                 const meta = this.memory.allocations.get(s);
                 return meta ? (meta.tipoCompleto || meta.type) : 'int';
             }
@@ -2001,12 +2326,15 @@ class IFSCeeInterpreter {
                 return campo.tipoCompleto;
             }
             case 'CallExpression': {
-                if (no.callee.type !== 'Identifier') return 'int';
-                let f;
-                try { f = env.resolveAddress(no.callee.name); } catch (e) { return 'int'; }
-                if (f && f.type === 'FunctionDeclaration') return f.returnType;
-                if (f && f.type === 'BuiltIn') return f.tipoRetorno || 'int';
-                return 'int';
+                if (no.callee.type === 'Identifier') {
+                    let f;
+                    try { f = env.resolveAddress(no.callee.name); } catch (e) { return 'int'; }
+                    if (f && f.type === 'FunctionDeclaration') return f.returnType;
+                    if (f && f.type === 'BuiltIn') return f.tipoRetorno || 'int';
+                }
+                const tipoChamado = TypeSystem.decai(this.tipoDe(no.callee, env));
+                const funcao = TypeSystem.ehPonteiro(tipoChamado) ? TypeSystem.apontado(tipoChamado) : null;
+                return funcao && TypeSystem.ehFuncao(funcao) ? TypeSystem.tipoRetornoDeFuncao(funcao) : 'int';
             }
             case 'UnaryExpression':
                 switch (no.operator) {
@@ -2050,6 +2378,37 @@ class IFSCeeInterpreter {
     leValor(endereco, tipo) {
         if (TypeSystem.ehArray(tipo) || TypeSystem.ehStruct(tipo)) return endereco;
         return this.memory.read(endereco);
+    }
+
+    // Igual a leValor, mas avisa quando a posição nunca recebeu valor
+    *leValorAvisando(endereco, tipo, no, uso = 'lida') {
+        if (TypeSystem.ehArray(tipo) || TypeSystem.ehStruct(tipo)) return endereco;
+        return yield* this.leEscalar(endereco, no, uso);
+    }
+
+    // Lê um escalar. Se a posição nunca recebeu valor, em C ela teria lixo:
+    // avisa uma vez por linha e devolve 0, para o lixo não se espalhar.
+    *leEscalar(endereco, no, uso = 'lida') {
+        const valor = this.memory.read(endereco);
+        if (valor !== null && valor !== undefined) return valor;
+        let nome = this.nomeDe(no);
+        if (!nome && no && no.type === 'UnaryExpression' && no.operator === '*') nome = `*${this.nomeDe(no.argument) || 'ponteiro'}`;
+        const quem = nome ? `'${nome}'` : 'Uma posição de memória';
+        const linha = no ? no.line : this.lastLine;
+        const genero = no && no.type === 'Identifier' ? 'a' : 'o';
+        const acao = { lida: `foi lid${genero}`, incrementada: `foi alterad${genero} com ++ ou --`, composta: `foi usad${genero} em uma atribuição composta (como +=)` }[uso];
+        let dica;
+        if (this.memory.blocoHeapAtivoEm(endereco)) {
+            dica = 'malloc não zera a memória, então em C o conteúdo é lixo (aqui vale 0). Use calloc ou preencha o bloco antes de ler.';
+        } else if (no && no.type === 'Identifier') {
+            const meta = this.memory.allocations.get(endereco);
+            dica = `Em C o conteúdo é lixo (aqui vale 0); inicialize na declaração, por exemplo: ${TypeSystem.limpa(meta ? meta.type : 'int')} ${no.name} = 0;`;
+        } else {
+            dica = 'Em C o conteúdo é lixo (aqui vale 0); inicialize antes de usar. Para zerar um array inteiro na declaração, use = {0}.';
+        }
+        const chave = no && no.type === 'Identifier' ? `nao-inicializada:${no.name}:${endereco}` : `nao-inicializada:${linha}:${nome}`;
+        yield* this.avisa(chave, `[Linha ${linha}] ${quem} ${acao} antes de receber um valor. ${dica}`);
+        return 0;
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -2166,7 +2525,7 @@ class IFSCeeInterpreter {
         }
         let endereco = this.literaisInternados.get(no);
         if (endereco === undefined || !this.memory.ram.has(endereco)) {
-            endereco = this.memory.allocateStringLiteral(no.value);
+            endereco = no.ehLargo ? this.memory.allocateWideLiteral(no.value, this.unidadesDoLiteral(no)) : this.memory.allocateStringLiteral(no.value, no.bytes);
             this.literaisInternados.set(no, endereco);
         }
         return endereco;
@@ -2178,19 +2537,21 @@ class IFSCeeInterpreter {
         const s = env.resolveAddress(no.name);
         if (typeof s === 'object') {
             if (s.type === 'Constante') return s.valor;
-            return s; // nome de função
+            return this.enderecoDeFuncao(s); // nome de função vira ponteiro para ela
         }
-        return this.leValor(s, this.tipoDe(no, env));
+        const tipo = this.tipoDe(no, env);
+        if (TypeSystem.ehArray(tipo) || TypeSystem.ehStruct(tipo)) return s;
+        return yield* this.leEscalar(s, no);
     }
 
     *visitIndex(no, env) {
         const endereco = yield* this.enderecoIndice(no, env);
-        return this.leValor(endereco, this.tipoDe(no, env));
+        return yield* this.leValorAvisando(endereco, this.tipoDe(no, env), no);
     }
 
     *visitMemberExpression(no, env) {
         const endereco = yield* this.enderecoMembro(no, env);
-        return this.leValor(endereco, this.tipoDe(no, env));
+        return yield* this.leValorAvisando(endereco, this.tipoDe(no, env), no);
     }
 
     *visitCompoundLiteral(no, env) {
@@ -2332,6 +2693,10 @@ class IFSCeeInterpreter {
             return TypeSystem.getSize(this.tipoDe(no.argument, env));
         }
         if (op === '&') {
+            if (no.argument.type === 'Identifier') {
+                const s = env.resolveAddress(no.argument.name);
+                if (s && typeof s === 'object' && (s.type === 'FunctionDeclaration' || s.type === 'BuiltIn')) return this.enderecoDeFuncao(s);
+            }
             const permite = no.argument.type === 'IndexExpression';
             return yield* this.endereco(no.argument, env, permite);
         }
@@ -2343,8 +2708,9 @@ class IFSCeeInterpreter {
             const endereco = yield* this.visit(no.argument, env);
             if (!endereco) throw new Error(`[Linha ${no.line}] ⚠️ NULL POINTER DEREFERENCE: o ponteiro vale NULL.\n💡 Faça o ponteiro apontar para uma variável ou para um bloco do malloc antes de usar *.`);
             const alvo = TypeSystem.apontado(tipoPonteiro);
+            if (TypeSystem.ehFuncao(alvo)) return endereco; // *ponteiroParaFuncao ainda é a função
             if (TypeSystem.ehVoid(alvo)) throw new Error(`[Linha ${no.line}] ⚠️ Não dá para usar * num void *: converta para o tipo certo antes.`);
-            return this.leValor(endereco, alvo);
+            return yield* this.leValorAvisando(endereco, alvo, no);
         }
         if (op === '!') return this.ehVerdadeiro(yield* this.visit(no.argument, env)) ? 0 : 1;
         if (op === '-' || op === '+' || op === '~') {
@@ -2363,7 +2729,7 @@ class IFSCeeInterpreter {
             const tipo = this.tipoDe(no.argument, env);
             const endereco = yield* this.endereco(no.argument, env);
             this.verificaConst(no.argument, tipo);
-            const antigo = this.memory.read(endereco);
+            const antigo = yield* this.leEscalar(endereco, no.argument, 'incrementada');
             let novo;
             if (TypeSystem.ehPonteiro(tipo)) novo = (antigo || 0) + (op === '++' ? 1 : -1) * this.tamanhoApontado(tipo);
             else novo = TypeSystem.cast((antigo || 0) + (op === '++' ? 1 : -1), tipo);
@@ -2399,7 +2765,7 @@ class IFSCeeInterpreter {
 
         let valor = direito;
         if (no.operator !== '=') {
-            const atual = this.memory.read(endereco);
+            const atual = yield* this.leEscalar(endereco, no.left, 'composta');
             valor = this.aplicaOperador(no.operator.slice(0, -1), atual, direito, tipo, this.tipoDe(no.right, env), no.line);
         }
         const convertido = this.guardaEscalar(endereco, tipo, valor);
@@ -2407,24 +2773,53 @@ class IFSCeeInterpreter {
         return convertido;
     }
 
+    // Endereço de uma função (ponteiros para função valem esse número)
+    enderecoDeFuncao(funcao) {
+        let endereco = this.enderecosDeFuncao.get(funcao);
+        if (endereco === undefined) {
+            endereco = SEGMENTOS.TEXTO[0] + this.enderecosDeFuncao.size * 16;
+            this.enderecosDeFuncao.set(funcao, endereco);
+            this.funcoesPorEndereco.set(endereco, funcao);
+        }
+        return endereco;
+    }
+
+    // Descobre a função chamada: pelo nome ou pelo valor de um ponteiro para função
+    *resolveChamada(no, env) {
+        if (no.callee.type === 'Identifier') {
+            const nome = no.callee.name;
+            let simbolo;
+            try { simbolo = env.resolveAddress(nome); } catch (e) {
+                const sugestao = (e.message.match(/💡.*$/s) || [''])[0];
+                throw new Error(`[Linha ${no.line}] ⚠️ FUNÇÃO NÃO DECLARADA: '${nome}'.${sugestao ? '\n' + sugestao : ''}`);
+            }
+            if (simbolo && typeof simbolo === 'object' && (simbolo.type === 'BuiltIn' || simbolo.type === 'FunctionDeclaration')) return simbolo;
+            if (typeof simbolo !== 'number') throw new Error(`[Linha ${no.line}] ⚠️ '${nome}' não é função.`);
+        }
+        const tipo = TypeSystem.decai(this.tipoDe(no.callee, env));
+        if (!TypeSystem.ehPonteiro(tipo) || !TypeSystem.ehFuncao(TypeSystem.apontado(tipo))) {
+            throw new Error(`[Linha ${no.line}] ⚠️ '${this.nomeDe(no.callee) || 'a expressão'}' não é função nem ponteiro para função.`);
+        }
+        const endereco = yield* this.visit(no.callee, env);
+        const funcao = this.funcoesPorEndereco.get(endereco);
+        if (!funcao) {
+            throw new Error(`[Linha ${no.line}] ⚠️ CHAMADA POR PONTEIRO INVÁLIDO: o ponteiro para função vale ${endereco === 0 ? 'NULL' : endereco}.\n💡 Faça o ponteiro receber o nome de uma função antes de chamá-lo.`);
+        }
+        return funcao;
+    }
+
     *visitCall(no, env) {
         yield* this.passo(no);
-        if (no.callee.type !== 'Identifier') throw new Error(`[Linha ${no.line}] ⚠️ Chamada por ponteiro de função não é suportada pelo IFSCee.`);
-        const nome = no.callee.name;
-        let func;
-        try { func = env.resolveAddress(nome); } catch (e) {
-            const sugestao = (e.message.match(/💡.*$/s) || [''])[0];
-            throw new Error(`[Linha ${no.line}] ⚠️ FUNÇÃO NÃO DECLARADA: '${nome}'.${sugestao ? '\n' + sugestao : ''}`);
-        }
-        if (!func || typeof func !== 'object' || (func.type !== 'BuiltIn' && func.type !== 'FunctionDeclaration')) {
-            throw new Error(`[Linha ${no.line}] ⚠️ '${nome}' não é função.`);
-        }
-
+        const func = yield* this.resolveChamada(no, env);
         const args = [];
         for (const a of no.arguments) args.push(yield* this.visit(a, env));
-
         if (func.type === 'BuiltIn') return yield* func.execute(args, this, no, env);
+        return yield* this.chamaFuncao(func, args, no);
+    }
 
+    // Executa uma função do programa com os argumentos já avaliados
+    *chamaFuncao(func, args, no) {
+        const nome = func.name;
         if (!func.body) throw new Error(`[Linha ${no.line}] ⚠️ FUNÇÃO SEM CORPO: '${nome}' foi declarada (protótipo), mas não foi definida.`);
         const params = func.params;
         if (!params.semPrototipo && !params.variadico && args.length !== params.length) {
@@ -2450,6 +2845,10 @@ class IFSCeeInterpreter {
         const tipoRetorno = func.returnType;
         const valor = (r && r.type === 'RETURN') ? r.value : undefined;
 
+        if (valor === undefined && !TypeSystem.ehVoid(tipoRetorno)) {
+            yield* this.avisa(`sem-return:${nome}`, `A função '${nome}' terminou sem return, mas devolve ${TypeSystem.limpa(tipoRetorno)}: em C o valor usado por quem chamou é lixo (aqui vale 0).`);
+        }
+
         // Struct devolvida por valor: copia para o escopo de quem chamou antes de destruir o frame
         if (TypeSystem.ehStruct(tipoRetorno) && typeof valor === 'number') {
             const tamanho = TypeSystem.getSize(tipoRetorno);
@@ -2464,7 +2863,8 @@ class IFSCeeInterpreter {
 
         escopo.destroy();
         this.callStack.pop();
-        if (valor === undefined || TypeSystem.ehVoid(tipoRetorno)) return null;
+        if (TypeSystem.ehVoid(tipoRetorno)) return null;
+        if (valor === undefined) return 0;
         return TypeSystem.cast(valor, tipoRetorno);
     }
 

@@ -1,7 +1,7 @@
-/* 1. Importação da Fonte Lexend */
+/* 1. Fonte Lexend: recorte só com os caracteres latinos, em WOFF (44 KB em vez dos 175 KB do TTF) */
 @font-face {
     font-family: 'Lexend';
-    src: url('./Lexend/Lexend-VariableFont_wght.ttf') format('truetype');
+    src: url('./Lexend/Lexend-VariableFont_wght.subset.woff') format('woff');
     font-weight: 100 900;
     font-display: swap;
 }
@@ -14,6 +14,8 @@
     justify-content: center;
     align-items: center;
     min-height: 100vh;
+    padding: 16px;
+    box-sizing: border-box;
     font-family: 'Lexend', sans-serif;
 }
 
@@ -23,7 +25,7 @@
     border: 1px solid #7a7a7a;
     border-radius: 6px;
     box-shadow: 4px 4px 10px rgba(0,0,0,0.3);
-    width: 380px;
+    width: min(380px, 100%); /* não estoura em telas estreitas (RAIZ-05) */
     overflow: hidden;
 }
 
@@ -87,6 +89,11 @@ h1 { font-size: 18px; margin: 0; color: #000; font-weight: 700; }
 }
 
 /* ACTIVE: Efeito de Profundidade */
+.btn:focus-visible {
+    outline: 2px solid #1d4ed8;
+    outline-offset: 2px;
+}
+
 .btn:active {
     background: #dcdcdc;
     box-shadow: inset 1px 1px 3px rgba(0,0,0,0.2);
@@ -98,7 +105,12 @@ h1 { font-size: 18px; margin: 0; color: #000; font-weight: 700; }
 .footer {
     font-size: 11px;
     margin-top: 20px;
-    color: #888;
+    color: #555; /* 6,5:1 sobre #efefef (RAIZ-06) */
     border-top: 1px solid #d0d0d0;
     padding-top: 10px;
 }
+
+/* 8. Página de documentação */
+.win-window--largo { width: min(480px, 100%); }
+.voltar { margin-top: 16px; font-size: 13px; }
+.voltar a, .footer a { color: #1d4ed8; }

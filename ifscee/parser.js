@@ -147,9 +147,11 @@ class IFSCeeParser {
 
     consume(expectedType, expectedValue = null) {
         const token = this.tokens[this.position];
-        if (token.type === 'EOF') throw new Error(`[Linha ${token.line}] Fim de arquivo inesperado: falta ${expectedValue ? `'${expectedValue}'` : expectedType}.`);
+        if (token.type === 'EOF') throw new Error(`[Linha ${token.line}:${token.column}] Fim de arquivo inesperado: falta ${expectedValue ? `'${expectedValue}'` : expectedType}.`);
         if (token.type !== expectedType || (expectedValue !== null && token.value !== expectedValue)) {
-            throw new Error(`[Linha ${token.line}] Esperado ${expectedValue || expectedType}, encontrado '${token.value}'.`);
+            const esperado = expectedValue ? `'${expectedValue}'` : ({ IDENTIFIER: 'um nome', NUMBER: 'um número', STRING: 'uma string' }[expectedType] || expectedType);
+            const dica = expectedValue === ';' ? ' Faltou ponto e vírgula no fim do comando anterior?' : '';
+            throw new Error(`[Linha ${token.line}:${token.column}] Esperado ${esperado}, encontrado '${token.value}'.${dica}`);
         }
         this.position++; return token;
     }
@@ -272,7 +274,7 @@ class IFSCeeParser {
                 if (this.ehSimbolo(':')) { this.position++; this.parseTernario(); } // campo de bits: largura ignorada
                 campos.push({
                     name: d.nome,
-                    fieldType: this.montaTipo(esp, d.ponteiros),
+                    fieldType: this.tipoDoDeclarador(esp, d),
                     ehArray: d.dims.length > 0,
                     arraySizes: d.dims,
                 });
@@ -333,26 +335,52 @@ class IFSCeeParser {
 
         let nome = null;
         let linha = this.peek().line;
+        let funcao = null; // ponteiro para função: (*nome)(parâmetros)
+        const dims = [];
         if (this.peek().type === 'IDENTIFIER') {
             const t = this.consume('IDENTIFIER');
             nome = t.value; linha = t.line;
+        } else if (this.ehSimbolo('(') && this.ehSimbolo('*', this.peekAhead(1))) {
+            this.position++;
+            let ponteirosInternos = 0;
+            while (this.ehSimbolo('*')) { this.position++; ponteirosInternos++; }
+            if (this.peek().type === 'IDENTIFIER') { const t = this.consume('IDENTIFIER'); nome = t.value; linha = t.line; }
+            else if (!permiteAbstrato) throw new Error(`[Linha ${linha}] Esperado o nome do ponteiro para função depois de '(*'.`);
+            while (this.ehSimbolo('[')) {
+                this.position++;
+                dims.push(this.ehSimbolo(']') ? null : this.parseAtribuicao());
+                this.consume('PUNCT', ']');
+            }
+            this.consume('PUNCT', ')');
+            if (!this.ehSimbolo('(')) throw new Error(`[Linha ${linha}] Declarador entre parênteses só é suportado para ponteiro para função: (*nome)(parâmetros).`);
+            funcao = { params: this.parseParametros(), ponteiros: ponteirosInternos };
         } else if (this.ehSimbolo('(') && !permiteAbstrato) {
-            throw new Error(`[Linha ${linha}] Declaradores entre parênteses (ponteiro para função ou para array) não são suportados.`);
+            throw new Error(`[Linha ${linha}] Declarador entre parênteses só é suportado para ponteiro para função: (*nome)(parâmetros).`);
         } else if (!permiteAbstrato) {
-            throw new Error(`[Linha ${linha}] Esperado o nome da variável, encontrado '${this.peek().value}'.`);
+            const t = this.peek();
+            const dica = t.type === 'KEYWORD' ? ` '${t.value}' é palavra reservada e não pode ser nome de variável.` : '';
+            throw new Error(`[Linha ${t.line}:${t.column}] Esperado o nome da variável, encontrado '${t.value}'.${dica}`);
         }
 
         let params = null;
-        if (nome !== null && this.ehSimbolo('(')) params = this.parseParametros();
+        if (nome !== null && !funcao && this.ehSimbolo('(')) params = this.parseParametros();
 
-        const dims = [];
         while (this.ehSimbolo('[')) {
             this.position++;
             if (this.ehSimbolo(']')) dims.push(null);
             else dims.push(this.parseAtribuicao());
             this.consume('PUNCT', ']');
         }
-        return { nome, linha, ponteiros, dims, params };
+        return { nome, linha, ponteiros, dims, params, funcao };
+    }
+
+    // Tipo completo de um declarador, sem os colchetes: inclui ponteiro para função
+    tipoDoDeclarador(esp, d) {
+        const base = this.montaTipo(esp, d.ponteiros);
+        if (!d.funcao) return base;
+        const params = d.funcao.params.map((p) => p.type);
+        if (d.funcao.params.variadico) params.push('...');
+        return `${base} (${params.join(', ')})` + ' *'.repeat(d.funcao.ponteiros);
     }
 
     parseParametros() {
@@ -368,7 +396,10 @@ class IFSCeeParser {
             if (this.ehSimbolo('...')) { this.position++; params.variadico = true; break; }
             const esp = this.parseEspecificadores();
             const d = this.parseDeclarador(true);
-            let tipo = this.montaTipo(esp, d.ponteiros);
+            let tipo = this.tipoDoDeclarador(esp, d);
+            // Parâmetro com tipo de array vindo de typedef decai para ponteiro
+            const doTypedef = tipo.match(/^(.*?)\[(\d+)\]((?:\[\d+\])*)$/);
+            if (doTypedef && d.dims.length === 0) tipo = doTypedef[1].trim() + doTypedef[3] + ' *';
             if (d.dims.length > 0) {
                 // int v[] → int *;  int m[][3] → int[3] *
                 const resto = d.dims.slice(1).map((e) => {
@@ -401,7 +432,7 @@ class IFSCeeParser {
     parseNomeDeTipo() {
         const esp = this.parseEspecificadores([]);
         const d = this.parseDeclarador(true);
-        let tipo = this.montaTipo(esp, d.ponteiros);
+        let tipo = this.tipoDoDeclarador(esp, d);
         for (const e of d.dims) {
             const n = e === null ? null : this.avaliaConstante(e);
             if (n === null) throw new Error(`[Linha ${d.linha}] Tamanho de array em nome de tipo precisa ser constante.`);
@@ -516,8 +547,12 @@ class IFSCeeParser {
                     esp.structAnonima = null;
                     for (const [k, v] of this.typedefs) if (v === antigo) this.typedefs.set(k, esp.base);
                 }
-                if (d.dims.length > 0) throw new Error(`[Linha ${d.linha}] typedef de array não é suportado.`);
-                const tipo = this.montaTipo(esp, d.ponteiros);
+                let tipo = this.tipoDoDeclarador(esp, d);
+                for (const e of d.dims) {
+                    const n = e === null ? null : this.avaliaConstante(e);
+                    if (n === null) throw new Error(`[Linha ${d.linha}] O tamanho do array no typedef '${d.nome}' precisa ser constante.`);
+                    tipo += `[${n}]`;
+                }
                 this.typedefs.set(d.nome, tipo);
                 declaracoes.push(new TypedefNode(tipo, d.nome, tipo.startsWith('struct '), null, d.linha));
             } else {
@@ -540,14 +575,23 @@ class IFSCeeParser {
     }
 
     criaDeclaracaoDeVariavel(esp, d) {
-        const tipo = this.montaTipo(esp, d.ponteiros);
+        let tipo = this.tipoDoDeclarador(esp, d);
         if (tipo === 'void' || tipo === 'const void') throw new Error(`[Linha ${d.linha}] A variável '${d.nome}' não pode ser do tipo void.`);
         let init = null;
         if (this.ehSimbolo('=')) { this.position++; init = this.parseInicializador(); }
 
+        // typedef int Vetor[10]; Vetor v;  →  int v[10]
+        let dims = d.dims;
+        const doTypedef = tipo.match(/^(.*?)((?:\[\d+\])+)$/);
+        if (doTypedef) {
+            tipo = doTypedef[1].trim();
+            const extras = [...doTypedef[2].matchAll(/\[(\d+)\]/g)].map((m) => new LiteralNode(Number(m[1]), 'NUMBER', d.linha, 'int'));
+            dims = [...d.dims, ...extras];
+        }
+
         let no;
-        if (d.dims.length > 0) {
-            no = new ArrayDeclarationNode(tipo, d.nome, d.dims, d.linha, init);
+        if (dims.length > 0) {
+            no = new ArrayDeclarationNode(tipo, d.nome, dims, d.linha, init);
         } else if (/^(const )?struct /.test(tipo) && !tipo.includes('*')) {
             const nomeStruct = tipo.replace(/^const /, '').replace('struct ', '').trim();
             no = new StructDeclarationNode(nomeStruct, d.nome, init, tipo, d.linha);
@@ -634,7 +678,17 @@ class IFSCeeParser {
                 case 'case': case 'default':
                     throw new Error(`[Linha ${token.line}] '${token.value}' fora de um switch.`);
                 case 'goto':
-                    throw new Error(`[Linha ${token.line}] 'goto' não é suportado pelo IFSCee.`);
+                    throw new Error(`[Linha ${token.line}] 'goto' não é suportado pelo IFSCee. Use um laço (while, for) ou break.`);
+            }
+        }
+        if (token.type === 'IDENTIFIER') {
+            const seguinte = this.tokens[this.position + 1];
+            // 'nome:' no começo de um comando é um rótulo de goto
+            if (this.ehSimbolo(':', seguinte)) {
+                throw new Error(`[Linha ${token.line}] Rótulos como '${token.value}:' (usados com goto) não são suportados pelo IFSCee. Use um laço (while, for) ou break.`);
+            }
+            if (token.value === 'va_list') {
+                throw new Error(`[Linha ${token.line}] Funções com número variável de argumentos (va_list, va_start, va_arg, de <stdarg.h>) não são suportadas pelo IFSCee.`);
             }
         }
         const expr = this.parseExpression();
@@ -916,21 +970,28 @@ class IFSCeeParser {
 
         if (token.type === 'NUMBER') {
             this.position++;
-            return new LiteralNode(token.value, 'NUMBER', token.line, this.tipoDoNumero(token));
-        }
-
-        if (token.type === 'CHAR') {
-            this.position++;
-            return new LiteralNode(token.value, 'NUMBER', token.line, 'int');
+            const literal = new LiteralNode(token.value, 'NUMBER', token.line, this.tipoDoNumero(token));
+            if (token.isChar) literal.ehChar = true;
+            return literal;
         }
 
         if (token.type === 'STRING') {
             this.position++;
             let valor = token.value;
+            let bytes = token.bytes ? [...token.bytes] : null;
+            let codigos = token.codigos ? [...token.codigos] : null;
+            let largo = !!token.isWide;
             // Literais vizinhos viram um só: "ab" "cd" → "abcd"
-            while (this.peek().type === 'STRING') valor += this.consume('STRING').value;
+            while (this.peek().type === 'STRING') {
+                const t = this.consume('STRING');
+                valor += t.value;
+                if (bytes && t.bytes) bytes.push(...t.bytes); else bytes = null;
+                if (t.isWide) largo = true;
+                if (codigos || t.codigos) codigos = [...(codigos || []), ...(t.codigos || [...t.value].map((c) => c.codePointAt(0)))];
+            }
             const literal = new LiteralNode(valor, 'STRING', token.line);
-            if (token.isWide) literal.ehLargo = true;
+            if (bytes) literal.bytes = bytes;
+            if (largo) { literal.ehLargo = true; literal.codigos = codigos || [...valor].map((c) => c.codePointAt(0)); }
             return literal;
         }
 

@@ -3,19 +3,14 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <!-- Só scripts e estilos do próprio site; o estilo inline fica liberado para os atributos style (SEC-07) -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; frame-src 'self'; object-src 'none'; base-uri 'self'; form-action 'none'">
     <title>IFSCee — Interpretador Visual de C</title>
+    <meta name="description" content="Interpretador visual de C no navegador: execute programas passo a passo e veja a pilha, o heap e a saída de cada linha.">
+    <link rel="canonical" href="https://gelasioebel.github.io/ifscee.org/ifscee/">
+    <link rel="icon" href="favicon.svg" type="image/svg+xml">
     <link rel="stylesheet" href="style.css">
-    <script>
-        (function () {
-            try {
-                var t = localStorage.getItem('ifscee-theme');
-                if (t !== 'dark' && t !== 'light') {
-                    t = (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
-                }
-                document.documentElement.dataset.theme = t;
-            } catch (e) { document.documentElement.dataset.theme = 'light'; }
-        })();
-    </script>
+    <script src="tema.js"></script>
 </head>
 <body>
 
@@ -33,11 +28,11 @@
         <button id="btn-prepare" class="btn btn--primary" title="Atalho: Ctrl + Enter">▶ Preparar Execução</button>
         <button id="btn-edit" class="btn" style="display: none;" title="Atalho: Esc">✎ Voltar para Edição</button>
         <span class="toolbar__sep" aria-hidden="true"></span>
-        <button id="btn-first" class="btn btn--icon" disabled title="Primeiro (Home)">⏮</button>
-        <button id="btn-prev"  class="btn btn--icon" disabled title="Anterior (←)">◀</button>
-        <button id="btn-play"  class="btn btn--icon" disabled title="Play (Espaço)">▶</button>
-        <button id="btn-next"  class="btn btn--icon" disabled title="Próximo (→)">⏵</button>
-        <button id="btn-last"  class="btn btn--icon" disabled title="Último (End)">⏭</button>
+        <button id="btn-first" class="btn btn--icon" disabled title="Primeiro passo (Home)" aria-label="Primeiro passo"><span aria-hidden="true">⏮</span></button>
+        <button id="btn-prev"  class="btn btn--icon" disabled title="Passo anterior (←)" aria-label="Passo anterior"><span aria-hidden="true">◀</span></button>
+        <button id="btn-play"  class="btn btn--icon" disabled title="Reproduzir (Espaço)" aria-label="Reproduzir"><span aria-hidden="true">▶</span></button>
+        <button id="btn-next"  class="btn btn--icon" disabled title="Próximo passo (→)" aria-label="Próximo passo"><span aria-hidden="true">⏵</span></button>
+        <button id="btn-last"  class="btn btn--icon" disabled title="Executar até o fim ou até a próxima entrada (End)" aria-label="Executar até o fim"><span aria-hidden="true">⏭</span></button>
         <span class="toolbar__sep" aria-hidden="true"></span>
         <label for="speed-control" class="toolbar__label">Velocidade</label>
         <input type="range" id="speed-control" min="1" max="10" value="5" disabled>
@@ -53,30 +48,43 @@
 
 <main class="layout">
 
-    <aside class="panel panel--files" aria-label="Arquivos">
+    <aside class="panel panel--files" id="painel-arquivos" aria-label="Arquivos">
         <header class="panel__head">
             <h2 class="panel__title">Arquivos</h2>
-            <button id="btn-new-file" class="btn btn--icon btn--xs" disabled title="Em breve">＋</button>
+            <div class="panel__actions">
+                <button id="btn-new-file" class="btn btn--icon btn--xs" type="button" title="Novo arquivo" aria-label="Novo arquivo"><span aria-hidden="true">＋</span></button>
+                <button id="btn-importar" class="btn btn--icon btn--xs" type="button" title="Abrir um arquivo .c do computador" aria-label="Abrir arquivo .c do computador"><span aria-hidden="true">📂</span></button>
+                <button id="btn-exportar" class="btn btn--icon btn--xs" type="button" title="Baixar o código como arquivo .c" aria-label="Baixar o código como arquivo .c"><span aria-hidden="true">⬇</span></button>
+                <button id="btn-fechar-arquivos" class="btn btn--icon btn--xs" type="button" title="Fechar" aria-label="Fechar a lista de arquivos"><span aria-hidden="true">✕</span></button>
+            </div>
+            <input id="campo-importar" type="file" accept=".c,.h,.txt,text/plain,text/x-c" hidden>
         </header>
         <div class="panel__body">
             <ul id="file-list" class="file-list">
                 <li class="file-list__empty">Nenhum arquivo salvo</li>
             </ul>
+            <p class="file-list__dica">Os arquivos ficam guardados só neste navegador. Para levar o código a outro computador, use <span aria-hidden="true">⬇</span> Baixar.</p>
         </div>
     </aside>
 
     <section class="panel panel--editor">
         <header class="panel__head">
             <h2 class="panel__title">Código Fonte</h2>
+            <span id="status-editor" class="status-editor" role="status" aria-live="polite"></span>
             <div class="panel__actions">
-                <button id="btn-save-as" class="btn btn--ghost btn--sm" title="Salvar arquivo no navegador">💾 Salvar como</button>
-                <button id="btn-open-examples" class="btn btn--ghost btn--sm">📚 Exemplos</button>
-                <button id="btn-export-ast" class="btn btn--ghost btn--sm" style="display: none;" title="Exportar AST como JSON">📥 AST</button>
+                <button id="btn-arquivos" class="btn btn--ghost btn--sm" type="button" aria-controls="painel-arquivos" aria-expanded="false">📁 Arquivos</button>
+                <button id="btn-save" class="btn btn--ghost btn--sm" type="button" title="Salvar no navegador (Ctrl+S)">💾 Salvar</button>
+                <button id="btn-save-as" class="btn btn--ghost btn--sm" type="button" title="Salvar com outro nome">Salvar como…</button>
+                <button id="btn-open-examples" class="btn btn--ghost btn--sm" type="button">📚 Exemplos</button>
+                <button id="btn-export-ast" class="btn btn--ghost btn--sm" type="button" style="display: none;" title="Exportar AST como JSON">📥 AST</button>
             </div>
         </header>
         <div class="code-container">
-            <textarea id="code-editor" spellcheck="false">
-#include &lt;stdio.h&gt;
+            <div class="editor" id="editor">
+                <div class="editor__linhas" id="editor-linhas" aria-hidden="true">1</div>
+                <div class="editor__area">
+                    <pre class="editor__realce" id="editor-realce" aria-hidden="true"></pre>
+                    <textarea id="code-editor" class="editor__texto" spellcheck="false" wrap="off" autocapitalize="off" autocomplete="off" aria-label="Código-fonte em C" aria-describedby="dica-editor">#include &lt;stdio.h&gt;
 
 typedef struct {
     int x;
@@ -106,9 +114,12 @@ int main() {
 
     return 0;
 }
-            </textarea>
+</textarea>
+                </div>
+            </div>
             <div id="code-execution-view" style="display: none;"></div>
         </div>
+        <p id="dica-editor" class="sr-only">Tab insere quatro espaços e Shift+Tab tira. Para sair do editor pelo teclado, tecle Esc e depois Tab. Ctrl+Enter prepara a execução e Ctrl+S salva.</p>
     </section>
 
     <section class="panel-stack">
@@ -139,7 +150,7 @@ int main() {
                 <h2 class="panel__title">Variáveis Observadas</h2>
             </header>
             <div id="watch-panel" class="panel__body watch-container">
-                <p class="empty-msg">Clique direito em uma variável para observá-la</p>
+                <p class="empty-msg">Use o botão 👁 de uma variável na memória para observá-la</p>
             </div>
         </section>
 
@@ -148,7 +159,7 @@ int main() {
                 <h2 class="panel__title">Saída do Programa</h2>
             </header>
             <div id="output-panel" class="panel__body terminal-output" aria-live="polite"></div>
-            <form id="entrada-programa" class="entrada-programa" hidden onsubmit="return false;">
+            <form id="entrada-programa" class="entrada-programa" hidden>
                 <label for="campo-entrada" class="entrada-programa__rotulo">O programa espera entrada:</label>
                 <input id="campo-entrada" class="entrada-programa__campo" type="text" autocomplete="off" spellcheck="false" placeholder="Digite e tecle Enter">
                 <button id="btn-enviar-entrada" type="button" class="btn btn--primary">Enviar</button>
@@ -158,40 +169,13 @@ int main() {
     </section>
 </main>
 
-<!-- Compat: mantido oculto para o handler legado em ui-controller.js -->
-<select id="examples-dropdown" hidden aria-hidden="true">
-    <option value=""></option>
-    <option value="basic-1">1. Hello World</option>
-    <option value="basic-2">2. Variáveis e Tipos</option>
-    <option value="basic-3">3. Operações Aritméticas</option>
-    <option value="basic-4">4. If-Else</option>
-    <option value="basic-5">5. For Loop</option>
-    <option value="basic-6">6. While Loop</option>
-    <option value="basic-7">7. Arrays</option>
-    <option value="basic-8">8. Funções</option>
-    <option value="basic-9">9. Ponteiros</option>
-    <option value="basic-10">10. Malloc</option>
-    <option value="struct-1">Struct Básica</option>
-    <option value="struct-2">Typedef + Funções</option>
-    <option value="struct-3">Ponteiro para Struct</option>
-    <option value="struct-4">Struct como Parâmetro</option>
-    <option value="struct-5">Números Complexos</option>
-    <option value="stdio-1">Printf Completo</option>
-    <option value="stdio-2">puts, putchar</option>
-    <option value="stdlib-1">calloc vs malloc</option>
-    <option value="stdlib-2">rand, srand, abs, atoi</option>
-    <option value="string-1">strlen, strcpy, strcat, strcmp</option>
-    <option value="switch-1">Switch/Case</option>
-    <option value="ternary-1">Operador Ternário</option>
-    <option value="bitwise-1">Operadores Bitwise</option>
-    <option value="escape-1">Basic Escapes</option>
-    <option value="escape-7">Bases Numéricas</option>
-</select>
-
 <dialog id="modal-exemplos" class="modal" aria-label="Carregar Exemplo">
     <header class="modal__head">
         <h2 class="modal__title">Carregar Exemplo</h2>
-        <button class="btn btn--icon btn--xs" data-close-modal aria-label="Fechar">✕</button>
+        <div class="panel__actions">
+            <button type="button" class="btn btn--ghost btn--xs" data-abre-manual="suporte">❓ O que o IFSCee suporta</button>
+            <button type="button" class="btn btn--icon btn--xs" data-close-modal aria-label="Fechar">✕</button>
+        </div>
     </header>
     <div class="modal__body">
         <section class="example-group">
@@ -225,7 +209,7 @@ int main() {
             <h3 class="example-group__title">stdio.h</h3>
             <div class="example-grid">
                 <button class="example-card" data-exemplo="stdio-1"><strong>Printf Completo</strong><span>width, precision, flags</span></button>
-                <button class="example-card" data-exemplo="stdio-2"><strong>puts, putchar</strong></button>
+                <button class="example-card" data-exemplo="stdio-2"><strong>puts, putchar, sprintf</strong></button>
             </div>
         </section>
 
@@ -256,10 +240,27 @@ int main() {
         </section>
     </div>
 </dialog>
+<dialog id="modal-dialogo" class="modal modal--dialogo" aria-labelledby="dialogo-titulo" aria-describedby="dialogo-mensagem">
+    <form id="dialogo-form" class="dialogo" novalidate>
+        <header class="modal__head">
+            <h2 class="modal__title" id="dialogo-titulo">Confirmar</h2>
+        </header>
+        <div class="modal__body">
+            <p id="dialogo-mensagem" class="dialogo__mensagem"></p>
+            <label id="dialogo-rotulo" class="dialogo__rotulo" for="dialogo-campo" hidden>Nome</label>
+            <input id="dialogo-campo" class="dialogo__campo" type="text" autocomplete="off" spellcheck="false" hidden>
+            <p id="dialogo-erro" class="dialogo__erro" role="alert" hidden></p>
+        </div>
+        <footer class="dialogo__acoes">
+            <button id="dialogo-cancelar" type="button" class="btn" data-resposta="nao">Cancelar</button>
+            <button id="dialogo-confirmar" type="button" class="btn btn--primary" data-resposta="sim">OK</button>
+        </footer>
+    </form>
+</dialog>
 <dialog id="modal-manual" class="modal modal--manual" aria-label="Manual do Usuário">
     <header class="modal__head">
         <h2 class="modal__title">Manual do Usuário</h2>
-        <button class="btn btn--icon btn--xs" data-close-manual aria-label="Fechar">✕</button>
+        <button type="button" class="btn btn--icon btn--xs" data-close-manual aria-label="Fechar">✕</button>
     </header>
     <div class="modal__body modal__body--manual">
         <iframe id="manual-frame" title="Manual do Usuário" loading="lazy"></iframe>
