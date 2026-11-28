@@ -2,9 +2,10 @@
   "name": "ifscee",
   "private": true,
   "version": "0.1.0",
-  "description": "IFSCee - Interpretador visual de C99 no navegador",
+  "description": "IFSCee - interpretador visual de um subconjunto do C99, no navegador",
   "scripts": {
-    "test": "vitest run"
+    "test": "vitest run",
+    "site": "bash scripts/monta-site.sh staging"
   },
   "devDependencies": {
     "jsdom": "^24.1.3",
