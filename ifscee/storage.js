@@ -7,14 +7,16 @@
 
     let dbPromise = null;
 
+    // Abre o banco. Uma falha não fica guardada: a próxima operação tenta de novo (ARQ-06).
     function openDB() {
         if (dbPromise) return dbPromise;
         dbPromise = new Promise((resolve, reject) => {
             if (typeof indexedDB === 'undefined') {
-                reject(new Error('IndexedDB not available'));
+                reject(new Error('este navegador não oferece IndexedDB'));
                 return;
             }
-            const req = indexedDB.open(DB_NAME, DB_VERSION);
+            let req;
+            try { req = indexedDB.open(DB_NAME, DB_VERSION); } catch (err) { reject(err); return; }
             req.onupgradeneeded = (event) => {
                 const db = event.target.result;
                 if (!db.objectStoreNames.contains(STORE_DRAFT)) {
@@ -25,8 +27,18 @@
                     store.createIndex('byUpdatedAt', 'updatedAt');
                 }
             };
-            req.onsuccess = () => resolve(req.result);
-            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const db = req.result;
+                // Outra aba atualizou o banco ou o navegador o fechou: reabre na próxima operação
+                db.onversionchange = () => { db.close(); dbPromise = null; };
+                db.onclose = () => { dbPromise = null; };
+                resolve(db);
+            };
+            req.onerror = () => reject(req.error || new Error('não foi possível abrir o banco de dados'));
+            req.onblocked = () => reject(new Error('outra aba do IFSCee está bloqueando o banco de dados; feche as outras abas e tente de novo'));
+        }).catch((err) => {
+            dbPromise = null;
+            throw err;
         });
         return dbPromise;
     }
@@ -38,10 +50,18 @@
         });
     }
 
-    async function withStore(storeName, mode, fn) {
+    async function withStore(storeName, mode, fn, tentativa = 0) {
         const db = await openDB();
+        let tx;
+        try {
+            tx = db.transaction(storeName, mode);
+        } catch (err) {
+            // Conexão fechada por baixo dos panos: abre de novo uma vez
+            dbPromise = null;
+            if (tentativa === 0) return withStore(storeName, mode, fn, 1);
+            throw err;
+        }
         return new Promise((resolve, reject) => {
-            const tx = db.transaction(storeName, mode);
             const store = tx.objectStore(storeName);
             let result;
             Promise.resolve(fn(store))

@@ -1589,6 +1589,18 @@ class IFSCeeInterpreter {
             if ('diouxXc*'.includes(c.esp)) {
                 if (TypeSystem.ehFloat(tipo)) problemas.push(`%${c.comprimento || ''}${c.esp} espera um inteiro, mas ${qual} é ${nomeDoTipo}; o gcc imprime lixo (aqui, a parte inteira). Use %f para float e double`);
                 else if (TypeSystem.ehPonteiro(tipo)) problemas.push(`%${c.esp} espera um inteiro, mas ${qual} é um ponteiro (${nomeDoTipo})${TypeSystem.ehChar(TypeSystem.apontado(tipo)) ? '; para strings, use %s' : '; para endereços, use %p'}`);
+                else if (c.esp !== 'c' && c.esp !== '*' && TypeSystem.ehInteiro(tipo)) {
+                    // Tamanho: %d e %u leem 4 bytes; %ld, %lld, %zu leem 8 (char e short viram int)
+                    const esperado = /^(l|ll|q|j|z|t)$/.test(c.comprimento || '') ? 8 : 4;
+                    const real = Math.max(4, TypeSystem.getSize(tipo));
+                    if (esperado !== real) {
+                        const semSinal = nomeDoTipo.startsWith('unsigned');
+                        let sugestao = semSinal ? '%u' : '%d';
+                        if (real === 8 && nomeDoTipo.includes('long long')) sugestao = semSinal ? '%llu' : '%lld';
+                        else if (real === 8) sugestao = semSinal ? '%zu (ou %lu)' : '%ld';
+                        problemas.push(`%${c.comprimento || ''}${c.esp} espera ${esperado === 8 ? 'um inteiro de 8 bytes' : 'int'}, mas ${qual} é ${nomeDoTipo}; use ${sugestao}`);
+                    }
+                }
             } else if ('fFeEgGaA'.includes(c.esp)) {
                 if (TypeSystem.ehInteiro(tipo)) problemas.push(`%${c.esp} espera double, mas ${qual} é ${nomeDoTipo}; o gcc imprime lixo (aqui, o valor convertido). Use %d para inteiros ou converta com (double)`);
                 else if (TypeSystem.ehPonteiro(tipo)) problemas.push(`%${c.esp} espera double, mas ${qual} é um ponteiro (${nomeDoTipo})`);

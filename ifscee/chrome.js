@@ -1,3 +1,9 @@
+// Partes da página em volta do interpretador: tema, diálogos, exemplos,
+// rascunho automático, arquivos salvos no navegador e manual.
+
+// ═══════════════════════════════════════════════════════════════════════
+// Tema claro e escuro
+// ═══════════════════════════════════════════════════════════════════════
 (function () {
     const root = document.documentElement;
     const themeBtn = document.getElementById('btn-theme');
@@ -7,6 +13,7 @@
         const dark = root.dataset.theme === 'dark';
         themeBtn.textContent = dark ? '☀️' : '🌙';
         themeBtn.title = dark ? 'Tema claro' : 'Tema escuro';
+        themeBtn.setAttribute('aria-label', dark ? 'Usar tema claro' : 'Usar tema escuro');
     }
     syncThemeIcon();
 
@@ -14,95 +21,221 @@
         themeBtn.addEventListener('click', () => {
             const next = root.dataset.theme === 'dark' ? 'light' : 'dark';
             root.dataset.theme = next;
-            try { localStorage.setItem('ifscee-theme', next); } catch (e) { /* ignore */ }
+            try { localStorage.setItem('ifscee-theme', next); } catch (e) { /* sem localStorage: o tema vale só nesta visita */ }
             syncThemeIcon();
         });
     }
 })();
 
-(function () {
-    const dialog = document.getElementById('modal-exemplos');
-    const opener = document.getElementById('btn-open-examples');
-    const dropdown = document.getElementById('examples-dropdown');
-    if (!dialog || !opener || !dropdown) return;
+// ═══════════════════════════════════════════════════════════════════════
+// Diálogos abertos e fechados com ou sem suporte a showModal
+// ═══════════════════════════════════════════════════════════════════════
+function abreDialogo(dialogo) {
+    if (typeof dialogo.showModal === 'function') dialogo.showModal();
+    else dialogo.setAttribute('open', '');
+}
 
-    opener.addEventListener('click', () => {
-        if (typeof dialog.showModal === 'function') dialog.showModal();
-        else dialog.setAttribute('open', '');
-    });
+function fechaDialogo(dialogo) {
+    if (!dialogo.hasAttribute('open')) return;
+    if (typeof dialogo.close === 'function') dialogo.close();
+    else { dialogo.removeAttribute('open'); dialogo.dispatchEvent(new Event('close')); }
+}
 
-    dialog.addEventListener('click', (event) => {
-        const card = event.target.closest('[data-exemplo]');
-        if (card) {
-            dropdown.value = card.dataset.exemplo;
-            dropdown.dispatchEvent(new Event('change'));
-            dialog.close();
+// Confirmações e perguntas com diálogo próprio, no lugar de confirm, prompt e alert (ARQ-07)
+window.IFSCeeDialogo = (function () {
+    const dialogo = document.getElementById('modal-dialogo');
+    if (!dialogo) return null;
+    const titulo = document.getElementById('dialogo-titulo');
+    const mensagem = document.getElementById('dialogo-mensagem');
+    const rotulo = document.getElementById('dialogo-rotulo');
+    const campo = document.getElementById('dialogo-campo');
+    const erro = document.getElementById('dialogo-erro');
+    const btnConfirmar = document.getElementById('dialogo-confirmar');
+    const btnCancelar = document.getElementById('dialogo-cancelar');
+    const form = document.getElementById('dialogo-form');
+    let pendente = null; // { resolve, comCampo, valida }
+    let focoAnterior = null;
+
+    function termina(resposta) {
+        if (!pendente) return;
+        const { resolve } = pendente;
+        pendente = null;
+        fechaDialogo(dialogo);
+        if (focoAnterior && typeof focoAnterior.focus === 'function' && document.contains(focoAnterior)) focoAnterior.focus();
+        resolve(resposta);
+    }
+
+    function confirma() {
+        if (!pendente) return;
+        if (!pendente.comCampo) { termina(true); return; }
+        const problema = pendente.valida ? pendente.valida(campo.value) : null;
+        if (problema) {
+            erro.textContent = problema;
+            erro.hidden = false;
+            campo.setAttribute('aria-invalid', 'true');
+            campo.focus();
             return;
         }
-        if (event.target.matches('[data-close-modal]') || event.target === dialog) {
-            dialog.close();
-        }
+        termina(campo.value);
+    }
+
+    function cancela() {
+        if (!pendente) return;
+        termina(pendente.comCampo ? null : false);
+    }
+
+    btnConfirmar.addEventListener('click', confirma);
+    btnCancelar.addEventListener('click', cancela);
+    form.addEventListener('submit', (event) => { event.preventDefault(); confirma(); });
+    campo.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') { event.preventDefault(); confirma(); }
     });
+    campo.addEventListener('input', () => { erro.hidden = true; campo.removeAttribute('aria-invalid'); });
+    // Esc fecha o diálogo nativo: vale como cancelar
+    dialogo.addEventListener('cancel', (event) => { event.preventDefault(); cancela(); });
+    dialogo.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape') { event.preventDefault(); cancela(); }
+    });
+    dialogo.addEventListener('close', () => { if (pendente) cancela(); });
+
+    function abre(opcoes, comCampo) {
+        if (pendente) termina(comCampo ? null : false);
+        return new Promise((resolve) => {
+            pendente = { resolve, comCampo, valida: opcoes.valida || null };
+            focoAnterior = document.activeElement;
+            titulo.textContent = opcoes.titulo || 'Confirmar';
+            mensagem.textContent = opcoes.mensagem || '';
+            rotulo.hidden = !comCampo;
+            campo.hidden = !comCampo;
+            rotulo.textContent = opcoes.rotulo || 'Nome';
+            campo.value = comCampo ? (opcoes.valor || '') : '';
+            campo.removeAttribute('aria-invalid');
+            erro.hidden = true;
+            btnConfirmar.textContent = opcoes.confirmar || 'OK';
+            btnConfirmar.className = 'btn ' + (opcoes.perigoso ? 'btn--perigo' : 'btn--primary');
+            btnCancelar.hidden = !!opcoes.semCancelar;
+            btnCancelar.textContent = opcoes.cancelar || 'Cancelar';
+            abreDialogo(dialogo);
+            if (comCampo) { campo.focus(); campo.select(); }
+            else (opcoes.perigoso ? btnCancelar : btnConfirmar).focus();
+        });
+    }
+
+    return {
+        confirma: (opcoes) => abre(opcoes, false),
+        pergunta: (opcoes) => abre(opcoes, true),
+        informa: (opcoes) => abre({ ...opcoes, semCancelar: true }, false).then(() => undefined),
+    };
 })();
 
+// ═══════════════════════════════════════════════════════════════════════
+// Arquivos: rascunho, lista salva no navegador, importar e baixar .c
+// ═══════════════════════════════════════════════════════════════════════
 (function () {
     const editor = document.getElementById('code-editor');
     const storage = window.IFSCeeStorage;
-    if (!editor || !storage) return;
-
-    storage.getDraft().then((draft) => {
-        if (draft && typeof draft.code === 'string' && draft.code.length > 0) {
-            editor.value = draft.code;
-        }
-    }).catch((err) => console.warn('Storage: could not restore draft', err));
-
-    let timer = null;
-    editor.addEventListener('input', () => {
-        if (timer) clearTimeout(timer);
-        timer = setTimeout(() => {
-            storage.setDraft(editor.value).catch((err) => console.warn('Storage: autosave failed', err));
-        }, 500);
-    });
-})();
-
-(function () {
-    const editor = document.getElementById('code-editor');
-    const storage = window.IFSCeeStorage;
+    const ide = window.IFSCeeEditor;
+    const dialogo = window.IFSCeeDialogo;
     const list = document.getElementById('file-list');
+    const painel = document.getElementById('painel-arquivos');
     const btnNew = document.getElementById('btn-new-file');
+    const btnSave = document.getElementById('btn-save');
     const btnSaveAs = document.getElementById('btn-save-as');
-    if (!editor || !storage || !list) return;
+    const btnImportar = document.getElementById('btn-importar');
+    const btnExportar = document.getElementById('btn-exportar');
+    const campoImportar = document.getElementById('campo-importar');
+    const btnArquivos = document.getElementById('btn-arquivos');
+    const btnFecharArquivos = document.getElementById('btn-fechar-arquivos');
+    const modalExemplos = document.getElementById('modal-exemplos');
+    const btnExemplos = document.getElementById('btn-open-examples');
+    if (!editor || !ide || !dialogo) return;
 
+    const status = (texto, tipo) => ide.mostraStatus(texto, tipo);
     let activeName = null;
+    let nomeSugerido = null; // nome do último .c importado
     // Conteúdo de referência: o do arquivo aberto ou salvo por último, o exemplo
     // carregado ou o código inicial da página. Diferente disso = alteração não salva.
     let conteudoSalvo = editor.value;
-    editor.addEventListener('ifscee:conteudo-carregado', () => { conteudoSalvo = editor.value; });
-
     const temAlteracoes = () => editor.value !== conteudoSalvo && editor.value.trim() !== '';
 
     // Pede confirmação antes de trocar o conteúdo do editor quando há código não salvo
-    function confirmaDescarte(acao) {
+    async function confirmaDescarte(acao) {
         if (!temAlteracoes()) return true;
-        return confirm('O código do editor não foi salvo e será descartado ao ' + acao + '.\n\n' +
-            'Para guardá-lo, cancele e use "Salvar como". Descartar mesmo assim?');
+        return dialogo.confirma({
+            titulo: 'Descartar alterações?',
+            mensagem: `O código do editor não foi salvo e será descartado ao ${acao}.\nPara guardá-lo, cancele e use "Salvar".`,
+            confirmar: 'Descartar',
+            perigoso: true,
+        });
     }
 
+    // ── Rascunho automático ──────────────────────────────────────────
+    let avisouFalhaDoRascunho = false;
+    function avisaFalhaDoRascunho(err) {
+        console.warn('Storage: rascunho', err);
+        if (avisouFalhaDoRascunho) return;
+        avisouFalhaDoRascunho = true;
+        status('O navegador não deixou guardar o rascunho (modo privado?). Use ⬇ Baixar para não perder o código.', 'erro');
+    }
+
+    let timer = null;
+    let rascunhoPendente = false;
+    let tocado = false;
+    const inicial = editor.value;
+
+    function gravaRascunho() {
+        if (!storage) return;
+        if (timer) { clearTimeout(timer); timer = null; }
+        rascunhoPendente = false;
+        storage.setDraft(editor.value).catch(avisaFalhaDoRascunho);
+    }
+
+    editor.addEventListener('input', () => {
+        tocado = true;
+        rascunhoPendente = true;
+        if (timer) clearTimeout(timer);
+        timer = setTimeout(gravaRascunho, 500);
+    });
+
+    // Exemplo, arquivo aberto ou importado: vira a referência e o rascunho (ARQ-03)
+    editor.addEventListener('ifscee:conteudo-carregado', () => {
+        tocado = true;
+        conteudoSalvo = editor.value;
+        gravaRascunho();
+    });
+
+    // Ao sair da página, grava o que ainda estava esperando os 500 ms (ARQ-05)
+    const descarrega = () => { if (rascunhoPendente) gravaRascunho(); };
+    window.addEventListener('pagehide', descarrega);
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') descarrega(); });
+
+    if (storage) {
+        storage.getDraft().then((draft) => {
+            // Só restaura se o aluno ainda não mexeu no editor (ARQ-05)
+            if (tocado || editor.value !== inicial) return;
+            if (draft && typeof draft.code === 'string' && draft.code.length > 0 && draft.code !== editor.value) {
+                ide.carrega(draft.code, { marcaComoSalvo: false });
+            }
+        }).catch(avisaFalhaDoRascunho);
+    }
+
+    // ── Lista de arquivos ────────────────────────────────────────────
     async function refresh() {
+        if (!storage) { renderList([], 'Sem armazenamento neste navegador'); return; }
         try {
-            const files = await storage.listFiles();
-            renderList(files);
+            renderList(await storage.listFiles());
         } catch (err) {
-            console.warn('Storage: listFiles failed', err);
+            console.warn('Storage: listFiles', err);
+            renderList([], 'Não foi possível ler os arquivos salvos');
         }
     }
 
-    function renderList(files) {
-        list.innerHTML = '';
+    function renderList(files, mensagemVazia = 'Nenhum arquivo salvo') {
+        list.replaceChildren();
         if (!files.length) {
             const empty = document.createElement('li');
             empty.className = 'file-list__empty';
-            empty.textContent = 'Nenhum arquivo salvo';
+            empty.textContent = mensagemVazia;
             list.appendChild(empty);
             return;
         }
@@ -111,96 +244,225 @@
             li.className = 'file-item' + (f.name === activeName ? ' file-item--active' : '');
             li.dataset.name = f.name;
 
-            const icon = document.createElement('span');
-            icon.className = 'file-item__icon';
-            icon.textContent = '📄';
+            // Botões de verdade: foco e teclado funcionam (A11Y-02)
+            const abrir = document.createElement('button');
+            abrir.type = 'button';
+            abrir.className = 'file-item__abrir';
+            if (f.name === activeName) abrir.setAttribute('aria-current', 'true');
+            const icone = document.createElement('span');
+            icone.setAttribute('aria-hidden', 'true');
+            icone.textContent = '📄';
+            const nome = document.createElement('span');
+            nome.className = 'file-item__nome';
+            nome.textContent = f.name;
+            abrir.append(icone, nome);
 
-            const name = document.createElement('span');
-            name.className = 'file-item__name';
-            name.textContent = f.name;
+            const remover = document.createElement('button');
+            remover.type = 'button';
+            remover.className = 'file-item__remove';
+            remover.title = 'Apagar';
+            remover.setAttribute('aria-label', `Apagar ${f.name}`);
+            remover.textContent = '🗑️';
 
-            const remove = document.createElement('span');
-            remove.className = 'file-item__remove';
-            remove.title = 'Apagar';
-            remove.textContent = '🗑️';
-
-            li.appendChild(icon);
-            li.appendChild(name);
-            li.appendChild(remove);
+            li.append(abrir, remover);
             list.appendChild(li);
         }
     }
 
+    function marcaAtivo(nome) {
+        activeName = nome;
+        list.querySelectorAll('.file-item').forEach((el) => {
+            const ativo = el.dataset.name === nome;
+            el.classList.toggle('file-item--active', ativo);
+            const abrir = el.querySelector('.file-item__abrir');
+            if (abrir) { if (ativo) abrir.setAttribute('aria-current', 'true'); else abrir.removeAttribute('aria-current'); }
+        });
+    }
+
     list.addEventListener('click', async (event) => {
         const item = event.target.closest('.file-item');
-        if (!item) return;
+        if (!item || !storage) return;
         const name = item.dataset.name;
 
-        if (event.target.classList.contains('file-item__remove')) {
-            if (!confirm('Apagar "' + name + '"?')) return;
+        if (event.target.closest('.file-item__remove')) {
+            const ok = await dialogo.confirma({ titulo: 'Apagar arquivo?', mensagem: `Apagar "${name}" deste navegador? Isso não pode ser desfeito.`, confirmar: 'Apagar', perigoso: true });
+            if (!ok) return;
             try {
                 await storage.deleteFile(name);
-                if (activeName === name) { activeName = null; conteudoSalvo = ''; }
+                if (activeName === name) { activeName = null; }
+                status(`"${name}" apagado.`);
                 refresh();
-            } catch (err) { console.warn('deleteFile failed', err); }
+            } catch (err) {
+                console.warn('Storage: deleteFile', err);
+                status(`Não foi possível apagar "${name}".`, 'erro');
+            }
             return;
         }
 
-        if (!confirmaDescarte('abrir "' + name + '"')) return;
+        if (!(await confirmaDescarte(`abrir "${name}"`))) return;
         try {
             const f = await storage.loadFile(name);
             if (f && typeof f.code === 'string') {
-                editor.value = f.code;
-                conteudoSalvo = f.code;
-                storage.setDraft(f.code).catch(() => {});
-                activeName = name;
-                list.querySelectorAll('.file-item--active').forEach((el) => el.classList.remove('file-item--active'));
-                item.classList.add('file-item--active');
+                ide.carrega(f.code);
+                marcaAtivo(name);
+                fechaGaveta();
             }
-        } catch (err) { console.warn('loadFile failed', err); }
+        } catch (err) {
+            console.warn('Storage: loadFile', err);
+            status(`Não foi possível abrir "${name}".`, 'erro');
+        }
     });
 
+    // ── Novo, salvar e salvar como ───────────────────────────────────
     if (btnNew) {
-        btnNew.disabled = false;
-        btnNew.title = 'Novo arquivo';
-        btnNew.addEventListener('click', () => {
-            if (!confirmaDescarte('criar um arquivo novo')) return;
-            editor.value = '';
-            conteudoSalvo = '';
-            storage.setDraft('').catch(() => {});
-            activeName = null;
-            list.querySelectorAll('.file-item--active').forEach((el) => el.classList.remove('file-item--active'));
+        btnNew.addEventListener('click', async () => {
+            if (!(await confirmaDescarte('criar um arquivo novo'))) return;
+            ide.carrega('');
+            marcaAtivo(null);
+            nomeSugerido = null;
+            fechaGaveta();
             editor.focus();
         });
     }
 
-    if (btnSaveAs) {
-        btnSaveAs.addEventListener('click', async () => {
-            const suggested = activeName || '';
-            const raw = prompt('Salvar como (nome do arquivo):', suggested);
-            if (raw === null) return;
-            const name = raw.trim();
-            if (!name) return;
+    // Nome válido em qualquer sistema; sem extensão, ganha .c
+    function normalizaNome(bruto) {
+        const nome = String(bruto || '').trim();
+        if (!nome) return { erro: 'Digite um nome para o arquivo.' };
+        if (nome.length > 60) return { erro: 'Use no máximo 60 caracteres.' };
+        if (/[\\/:*?"<>|\u0000-\u001f]/.test(nome)) return { erro: 'O nome não pode ter \\ / : * ? " < > | nem caracteres de controle.' };
+        if (/^\.+$/.test(nome)) return { erro: 'Escolha um nome com letras ou números.' };
+        return { nome: /\.[A-Za-z0-9]{1,4}$/.test(nome) ? nome : nome + '.c' };
+    }
+
+    async function gravaArquivo(nome) {
+        if (!storage) {
+            await dialogo.informa({ titulo: 'Sem armazenamento', mensagem: 'Este navegador não deixa guardar arquivos. Use ⬇ Baixar para salvar o código no computador.' });
+            return false;
+        }
+        try {
+            await storage.saveFile(nome, editor.value);
+            conteudoSalvo = editor.value;
+            nomeSugerido = null;
+            await refresh();
+            marcaAtivo(nome);
+            status(`"${nome}" salvo neste navegador.`);
+            return true;
+        } catch (err) {
+            console.warn('Storage: saveFile', err);
+            await dialogo.informa({
+                titulo: 'Não foi possível salvar',
+                mensagem: `O navegador recusou: ${err && err.message ? err.message : err}.\nUse ⬇ Baixar para guardar o código num arquivo .c.`,
+            });
+            return false;
+        }
+    }
+
+    async function salvaComo() {
+        const bruto = await dialogo.pergunta({
+            titulo: 'Salvar como',
+            mensagem: 'O arquivo fica guardado neste navegador.',
+            rotulo: 'Nome do arquivo',
+            valor: activeName || nomeSugerido || 'programa.c',
+            confirmar: 'Salvar',
+            valida: (texto) => normalizaNome(texto).erro || null,
+        });
+        if (bruto === null) return false;
+        const { nome } = normalizaNome(bruto);
+        let existente = null;
+        try { existente = storage ? await storage.loadFile(nome) : null; } catch (e) { existente = null; }
+        if (existente && nome !== activeName) {
+            const ok = await dialogo.confirma({ titulo: 'Substituir arquivo?', mensagem: `Já existe um arquivo "${nome}". Substituir pelo código do editor?`, confirmar: 'Substituir', perigoso: true });
+            if (!ok) return false;
+        }
+        return gravaArquivo(nome);
+    }
+
+    const salva = () => (activeName ? gravaArquivo(activeName) : salvaComo());
+
+    if (btnSave) btnSave.addEventListener('click', salva);
+    if (btnSaveAs) btnSaveAs.addEventListener('click', salvaComo);
+
+    document.addEventListener('keydown', (event) => {
+        if ((event.ctrlKey || event.metaKey) && !event.altKey && (event.key === 's' || event.key === 'S')) {
+            event.preventDefault();
+            if (document.querySelector('dialog[open]')) return;
+            salva();
+        }
+    });
+
+    // ── Importar e baixar .c ─────────────────────────────────────────
+    if (btnExportar) {
+        btnExportar.addEventListener('click', () => {
+            const nome = activeName || nomeSugerido || 'programa.c';
+            ide.baixaArquivo(nome, editor.value, 'text/x-csrc');
+            status(`Baixando "${nome}".`);
+        });
+    }
+
+    if (btnImportar && campoImportar) {
+        btnImportar.addEventListener('click', () => campoImportar.click());
+        campoImportar.addEventListener('change', async () => {
+            const arquivo = campoImportar.files && campoImportar.files[0];
+            campoImportar.value = ''; // o mesmo arquivo pode ser escolhido de novo
+            if (!arquivo) return;
+            if (arquivo.size > 1024 * 1024) {
+                await dialogo.informa({ titulo: 'Arquivo grande demais', mensagem: `"${arquivo.name}" tem mais de 1 MB. O IFSCee abre programas de até 1 MB.` });
+                return;
+            }
+            if (!(await confirmaDescarte(`abrir "${arquivo.name}"`))) return;
             try {
-                const existing = await storage.loadFile(name);
-                if (existing && name !== activeName) {
-                    if (!confirm('Já existe um arquivo "' + name + '". Sobrescrever?')) return;
-                }
-                await storage.saveFile(name, editor.value);
-                activeName = name;
-                conteudoSalvo = editor.value;
-                refresh();
+                const texto = await arquivo.text();
+                ide.carrega(texto.replace(/\r\n?/g, '\n'));
+                marcaAtivo(null);
+                nomeSugerido = normalizaNome(arquivo.name).nome || null;
+                fechaGaveta();
+                status(`"${arquivo.name}" aberto. Use Salvar para guardá-lo no navegador.`);
             } catch (err) {
-                console.warn('saveFile failed', err);
-                alert('Falha ao salvar: ' + (err && err.message ? err.message : err));
+                console.warn('importar', err);
+                status(`Não foi possível ler "${arquivo.name}".`, 'erro');
             }
         });
     }
-	
+
+    // ── Exemplos ─────────────────────────────────────────────────────
+    if (modalExemplos && btnExemplos) {
+        btnExemplos.addEventListener('click', () => abreDialogo(modalExemplos));
+        modalExemplos.addEventListener('click', async (event) => {
+            const card = event.target.closest('[data-exemplo]');
+            if (card) {
+                fechaDialogo(modalExemplos);
+                if (!(await confirmaDescarte('carregar o exemplo'))) return;
+                if (ide.carregaExemplo(card.dataset.exemplo)) { marcaAtivo(null); nomeSugerido = null; }
+                return;
+            }
+            if (event.target.closest('[data-close-modal]') || event.target === modalExemplos) fechaDialogo(modalExemplos);
+        });
+    }
+
+    // ── Gaveta de arquivos em telas estreitas (ARQ-04) ───────────────
+    function abreGaveta() {
+        if (!painel) return;
+        painel.classList.add('panel--aberto');
+        if (btnArquivos) btnArquivos.setAttribute('aria-expanded', 'true');
+        const primeiro = painel.querySelector('button');
+        if (primeiro) primeiro.focus();
+    }
+    function fechaGaveta() {
+        if (!painel || !painel.classList.contains('panel--aberto')) return;
+        painel.classList.remove('panel--aberto');
+        if (btnArquivos) { btnArquivos.setAttribute('aria-expanded', 'false'); btnArquivos.focus(); }
+    }
+    if (btnArquivos) btnArquivos.addEventListener('click', () => (painel.classList.contains('panel--aberto') ? fechaGaveta() : abreGaveta()));
+    if (btnFecharArquivos) btnFecharArquivos.addEventListener('click', fechaGaveta);
+    if (painel) painel.addEventListener('keydown', (event) => { if (event.key === 'Escape') fechaGaveta(); });
 
     refresh();
 })();
 
+// ═══════════════════════════════════════════════════════════════════════
+// Manual
+// ═══════════════════════════════════════════════════════════════════════
 (function () {
     const dialog = document.getElementById('modal-manual');
     const opener = document.getElementById('btn-manual');
@@ -214,13 +476,10 @@
             frame.setAttribute('src', 'manual.html');
             jaCarregou = true;
         }
-        if (typeof dialog.showModal === 'function') dialog.showModal();
-        else dialog.setAttribute('open', '');
+        abreDialogo(dialog);
     });
 
     dialog.addEventListener('click', (event) => {
-        if (event.target.matches('[data-close-manual]') || event.target === dialog) {
-            dialog.close();
-        }
+        if (event.target.closest('[data-close-manual]') || event.target === dialog) fechaDialogo(dialog);
     });
 })();
