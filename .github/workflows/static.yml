@@ -106,43 +106,45 @@ jobs:
         id: deployment
         uses: actions/deploy-pages@v4
 
-  deploy-server:
-    needs: stage
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download staging artifact
-        uses: actions/download-artifact@v4
-        with:
-          name: staging
-          path: staging
-
-      - name: Deploy via SCP
-        run: |
-          mkdir -p ~/.ssh
-          echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
-          chmod 600 ~/.ssh/id_deploy
-          ssh-keyscan -H 167.234.233.215 >> ~/.ssh/known_hosts
-          eval $(ssh-agent -s)
-          echo '#!/bin/sh' > /tmp/askpass.sh
-          echo 'echo "$SSH_PASSPHRASE"' >> /tmp/askpass.sh
-          chmod +x /tmp/askpass.sh
-          SSH_ASKPASS=/tmp/askpass.sh SSH_ASKPASS_REQUIRE=force SSH_PASSPHRASE="${{ secrets.SSH_PASSPHRASE }}" ssh-add ~/.ssh/id_deploy
-          scp -r staging/* root@167.234.233.215:/var/www/htdocs/ifscee/
-          rm -f /tmp/askpass.sh
-          ssh-agent -k
-
-      - name: Smoke test live site
-        run: |
-          sleep 5
-          for i in 1 2 3; do
-            code=$(curl -fsS -o /dev/null -w "%{http_code}" "https://ifscee.org/ifscee/" || echo "000")
-            if [ "$code" = "200" ]; then
-              echo "Smoke test passed (HTTP $code)"
-              exit 0
-            fi
-            echo "Attempt $i: HTTP $code; retrying in 5s..."
-            sleep 5
-          done
-          echo "Smoke test failed after 3 attempts."
-          exit 1
+  # deploy-server desligado em 28/11/2026: o servidor 167.234.233.215 (ifscee.org) só volta em 2027.
+  # Para religar, tire o "# " do começo de cada linha do job abaixo.
+  # deploy-server:
+  #   needs: stage
+  #   if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - name: Download staging artifact
+  #       uses: actions/download-artifact@v4
+  #       with:
+  #         name: staging
+  #         path: staging
+  #
+  #     - name: Deploy via SCP
+  #       run: |
+  #         mkdir -p ~/.ssh
+  #         echo "${{ secrets.SSH_PRIVATE_KEY }}" > ~/.ssh/id_deploy
+  #         chmod 600 ~/.ssh/id_deploy
+  #         ssh-keyscan -H 167.234.233.215 >> ~/.ssh/known_hosts
+  #         eval $(ssh-agent -s)
+  #         echo '#!/bin/sh' > /tmp/askpass.sh
+  #         echo 'echo "$SSH_PASSPHRASE"' >> /tmp/askpass.sh
+  #         chmod +x /tmp/askpass.sh
+  #         SSH_ASKPASS=/tmp/askpass.sh SSH_ASKPASS_REQUIRE=force SSH_PASSPHRASE="${{ secrets.SSH_PASSPHRASE }}" ssh-add ~/.ssh/id_deploy
+  #         scp -r staging/* root@167.234.233.215:/var/www/htdocs/ifscee/
+  #         rm -f /tmp/askpass.sh
+  #         ssh-agent -k
+  #
+  #     - name: Smoke test live site
+  #       run: |
+  #         sleep 5
+  #         for i in 1 2 3; do
+  #           code=$(curl -fsS -o /dev/null -w "%{http_code}" "https://ifscee.org/ifscee/" || echo "000")
+  #           if [ "$code" = "200" ]; then
+  #             echo "Smoke test passed (HTTP $code)"
+  #             exit 0
+  #           fi
+  #           echo "Attempt $i: HTTP $code; retrying in 5s..."
+  #           sleep 5
+  #         done
+  #         echo "Smoke test failed after 3 attempts."
+  #         exit 1
