@@ -15,6 +15,10 @@ const watchPanel = document.getElementById('watch-panel');
 const outputPanel = document.getElementById('output-panel');
 const astPanel = document.getElementById('ast-panel');
 const astVisualizer = document.getElementById('ast-visualizer');
+const painelEntrada = document.getElementById('entrada-programa');
+const campoEntrada = document.getElementById('campo-entrada');
+const btnEnviarEntrada = document.getElementById('btn-enviar-entrada');
+const btnEof = document.getElementById('btn-eof');
 
 let executionEngine = null; let history = []; let currentStepIndex = -1;
 let watchedVariables = new Set();
@@ -22,6 +26,19 @@ let autoPlayInterval = null;
 let playSpeed = 5;
 let parsedAST = null;
 let astVisible = false;
+
+// Memória exibida: reconstruída a partir do diário do interpretador (PERF-01)
+let visaoMemoria = null;
+let ultimaPosicaoDesenhada = -1;
+// Entrada pelo teclado (scanf, getchar, fgets)
+let aguardandoEntrada = false;
+let modoContinuo = null; // 'play' ou 'ultimo': retomado depois que a entrada chega
+let motorTerminou = false;
+// Saída incremental: cada evento guarda como o painel fica depois dele (PERF-04)
+let saidaExibidaAte = -1;
+let filhosNaSaida = 0, textoNoFim = 0, fimEhTexto = false, ultimaPosicao = 0;
+
+outputPanel.dataset.vazio = 'A saída do programa aparece aqui.';
 
 function escapaHtml(texto) {
     return String(texto)
@@ -32,14 +49,16 @@ function escapaHtml(texto) {
 const palavrasChave = new Set(['if', 'else', 'while', 'for', 'do', 'break', 'continue', 'return', 'sizeof',
     'switch', 'case', 'default', 'typedef', 'struct', 'union', 'enum', 'goto']);
 const tiposC = new Set(['int', 'char', 'void', 'float', 'double', 'short', 'long', 'unsigned', 'signed',
-    'const', 'static', 'extern', 'volatile', '_Bool', 'bool', 'size_t']);
-const funcoesPadrao = new Set(['printf', 'scanf', 'malloc', 'free', 'calloc', 'realloc',
-    'puts', 'putchar', 'sprintf', 'snprintf', 'fprintf',
+    'const', 'static', 'extern', 'volatile', 'register', 'auto', '_Bool', 'bool', 'size_t', 'FILE']);
+const funcoesPadrao = new Set(['printf', 'scanf', 'sscanf', 'fscanf', 'malloc', 'free', 'calloc', 'realloc',
+    'puts', 'putchar', 'sprintf', 'snprintf', 'fprintf', 'fputs', 'fputc', 'putc', 'getchar', 'getc', 'fgetc',
+    'gets', 'fgets', 'fflush', 'perror',
     'strlen', 'strcpy', 'strncpy', 'strcat', 'strncat', 'strcmp', 'strncmp',
-    'strchr', 'strstr', 'memcpy', 'memmove', 'memset', 'memcmp',
-    'atoi', 'atof', 'atol', 'abs', 'rand', 'srand', 'exit',
-    'sin', 'cos', 'tan', 'sqrt', 'pow', 'ceil', 'floor', 'fabs', 'log',
-    'isalpha', 'isdigit', 'isspace', 'toupper', 'tolower']);
+    'strchr', 'strrchr', 'strstr', 'strdup', 'memcpy', 'memmove', 'memset', 'memcmp',
+    'atoi', 'atof', 'atol', 'strtol', 'strtod', 'abs', 'labs', 'rand', 'srand', 'exit', 'system',
+    'sin', 'cos', 'tan', 'sqrt', 'pow', 'ceil', 'floor', 'fabs', 'log', 'log10', 'exp', 'round', 'fmod',
+    'isalpha', 'isdigit', 'isspace', 'isalnum', 'isupper', 'islower', 'toupper', 'tolower',
+    'time', 'clock', 'setlocale']);
 
 function realcaSintaxe(linha) {
     const padrao = /(\/\/.*$)|(#\w+.*$)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\b\d+(?:\.\d+)?[fFlLuU]*\b)|(\b[A-Za-z_]\w*\b)/g;
@@ -66,10 +85,16 @@ btnPrepare.addEventListener('click', () => {
     const sourceCode = codeEditor.value.trim();
     if (!sourceCode) return alert("Digite algum código C!");
 
-    outputPanel.innerHTML = '';
+    paraPlay();
+    outputPanel.replaceChildren();
     memoryVisualizer.innerHTML = '<p class="empty-msg">Aguardando execução...</p>';
     history = [];
     currentStepIndex = -1;
+    reiniciaSaida();
+    aguardandoEntrada = false;
+    modoContinuo = null;
+    motorTerminou = false;
+    atualizaPainelEntrada();
 
     try {
         const preprocessor = new IFSCeePreprocessor(sourceCode);
@@ -77,12 +102,16 @@ btnPrepare.addEventListener('click', () => {
 
         const lexer = new IFSCeeLexer(processedCode);
         parsedAST = new IFSCeeParser(lexer.tokenize()).parse();
-        executionEngine = new IFSCeeInterpreter(parsedAST).interpret();
+        const interpretador = new IFSCeeInterpreter(parsedAST, { interativo: true });
+        executionEngine = interpretador.interpret();
+        visaoMemoria = new VisaoMemoria(interpretador.memory.diario);
+        ultimaPosicaoDesenhada = -1;
 
         enterExecutionMode(sourceCode); toggleButtons(true);
         renderAST(parsedAST);
-        outputPanel.innerHTML = '<em>Sistema pronto. Clique em "Próximo".</em>';
+        outputPanel.dataset.vazio = 'Sistema pronto. Clique em "Próximo".';
     } catch (e) {
+        executionEngine = null;
         outputPanel.replaceChildren();
         const aviso = document.createElement('div');
         aviso.className = 'saida-erro';
@@ -91,18 +120,40 @@ btnPrepare.addEventListener('click', () => {
     }
 });
 
+// ═══════════════════════════════════════════════════════════════════════
+// Avanço da execução
+// ═══════════════════════════════════════════════════════════════════════
+
+// Pede o próximo evento ao interpretador e o guarda no histórico.
+// Devolve o evento, ou null se o programa acabou ou está esperando entrada.
+function avancaMotor(entrada) {
+    if (!executionEngine || motorTerminou) return null;
+    if (aguardandoEntrada && entrada === undefined) return null;
+    const resultado = entrada === undefined ? executionEngine.next() : executionEngine.next(entrada);
+    if (entrada !== undefined) aguardandoEntrada = false;
+    if (resultado.done) { motorTerminou = true; return null; }
+    const evento = resultado.value;
+    registraEvento(evento);
+    if (evento.type === 'INPUT_REQUEST') aguardandoEntrada = true;
+    if (evento.type === 'PROGRAM_END' || evento.type === 'ERROR') motorTerminou = true;
+    return evento;
+}
+
+function ehFimDoPrograma(evento) {
+    return evento && (evento.type === 'PROGRAM_END' || evento.type === 'ERROR');
+}
+
 btnNext.addEventListener('click', () => {
     if (currentStepIndex < history.length - 1) {
         currentStepIndex++;
         applyState(history[currentStepIndex]);
         return;
     }
-    if (!executionEngine) return;
-    const result = executionEngine.next();
-    if (!result.done) {
-        history.push(result.value);
-        currentStepIndex++;
-        applyState(result.value);
+    if (aguardandoEntrada) { campoEntrada.focus(); return; }
+    const evento = avancaMotor();
+    if (evento) {
+        currentStepIndex = history.length - 1;
+        applyState(evento);
     }
 });
 
@@ -114,39 +165,35 @@ btnPrev.addEventListener('click', () => {
 });
 btnFirst.addEventListener('click', () => { if (history.length > 0) { currentStepIndex = 0; applyState(history[0]); } });
 
+function paraPlay() {
+    if (autoPlayInterval) clearInterval(autoPlayInterval);
+    autoPlayInterval = null;
+    btnPlay.textContent = '▶ Play';
+    btnPlay.classList.remove('playing');
+}
+
+function iniciaPlay() {
+    btnPlay.textContent = '⏸ Pause';
+    btnPlay.classList.add('playing');
+    const delayMs = 1000 / playSpeed;
+    autoPlayInterval = setInterval(() => {
+        if (currentStepIndex < history.length - 1) {
+            applyState(history[++currentStepIndex]);
+            return;
+        }
+        if (aguardandoEntrada) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); return; }
+        const evento = avancaMotor();
+        if (!evento) { paraPlay(); return; }
+        currentStepIndex = history.length - 1;
+        applyState(evento);
+        if (ehFimDoPrograma(evento)) paraPlay();
+        else if (evento.type === 'INPUT_REQUEST') { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); }
+    }, delayMs);
+}
+
 btnPlay.addEventListener('click', () => {
-    if (autoPlayInterval) {
-        clearInterval(autoPlayInterval);
-        autoPlayInterval = null;
-        btnPlay.textContent = '▶ Play';
-        btnPlay.classList.remove('playing');
-    } else {
-        btnPlay.textContent = '⏸ Pause';
-        btnPlay.classList.add('playing');
-        const delayMs = 1000 / playSpeed;
-        autoPlayInterval = setInterval(() => {
-            if (currentStepIndex < history.length - 1) {
-                applyState(history[++currentStepIndex]);
-            } else if (executionEngine) {
-                const result = executionEngine.next();
-                if (!result.done) {
-                    history.push(result.value);
-                    currentStepIndex++;
-                    applyState(result.value);
-                    if (['PROGRAM_END', 'ERROR'].includes(result.value.type)) {
-                        clearInterval(autoPlayInterval); autoPlayInterval = null;
-                        btnPlay.textContent = '▶ Play'; btnPlay.classList.remove('playing');
-                    }
-                } else {
-                    clearInterval(autoPlayInterval); autoPlayInterval = null;
-                    btnPlay.textContent = '▶ Play'; btnPlay.classList.remove('playing');
-                }
-            } else {
-                clearInterval(autoPlayInterval); autoPlayInterval = null;
-                btnPlay.textContent = '▶ Play'; btnPlay.classList.remove('playing');
-            }
-        }, delayMs);
-    }
+    if (autoPlayInterval) paraPlay();
+    else iniciaPlay();
 });
 
 speedControl.addEventListener('input', (e) => {
@@ -160,18 +207,22 @@ speedControl.addEventListener('input', (e) => {
 
 const limitePassos = 100000;
 btnLast.addEventListener('click', () => {
-    if (!executionEngine) return;
+    if (aguardandoEntrada) {
+        currentStepIndex = history.length - 1;
+        applyState(history[currentStepIndex]);
+        modoContinuo = 'ultimo';
+        campoEntrada.focus();
+        return;
+    }
     let passos = 0;
-    let res = executionEngine.next();
-    while (!res.done) {
-        history.push(res.value);
-        if (['PROGRAM_END', 'ERROR'].includes(res.value.type)) break;
-        if (++passos >= limitePassos) break;
-        res = executionEngine.next();
+    let evento = avancaMotor();
+    while (evento && !ehFimDoPrograma(evento) && evento.type !== 'INPUT_REQUEST' && ++passos < limitePassos) {
+        evento = avancaMotor();
     }
     if (history.length === 0) return;
     currentStepIndex = history.length - 1;
     applyState(history[currentStepIndex]);
+    if (aguardandoEntrada) { modoContinuo = 'ultimo'; campoEntrada.focus(); }
     if (passos >= limitePassos) {
         mostraAviso(`Parado após ${limitePassos.toLocaleString('pt-BR')} passos: possível laço infinito. Clique em Último para continuar.`);
     }
@@ -180,56 +231,148 @@ btnLast.addEventListener('click', () => {
 btnEdit.addEventListener('click', () => {
     executionView.style.display = 'none'; codeEditor.style.display = 'block';
     toggleButtons(false); executionEngine = null;
+    aguardandoEntrada = false; modoContinuo = null;
+    atualizaPainelEntrada();
 });
 
-function applyState(state) {
-    if (currentStepIndex >= 0) rebuildOutput();
+// ═══════════════════════════════════════════════════════════════════════
+// Entrada pelo teclado
+// ═══════════════════════════════════════════════════════════════════════
 
-    if (state.type === 'ERROR') {
-        updateLineHighlights(null, state.previousLine);
-        highlightASTNode(null); return;
+// Envia uma linha ao programa; null envia fim de arquivo (EOF)
+function enviaEntrada(texto) {
+    if (!aguardandoEntrada) return;
+    campoEntrada.value = '';
+    const evento = avancaMotor(texto === null ? null : texto + '\n');
+    if (evento) {
+        currentStepIndex = history.length - 1;
+        applyState(evento);
+    } else {
+        atualizaPainelEntrada();
     }
-    if (state.type === 'TERMINAL_PRINT') return;
-    if (state.memorySnapshot) state.memory.restoreSnapshot(state.memorySnapshot);
-    if (state.memory) { renderMemory(state.memory); updateWatchPanel(state.memory); }
+    const modo = modoContinuo;
+    modoContinuo = null;
+    if (aguardandoEntrada || motorTerminou) return;
+    if (modo === 'play') iniciaPlay();
+    else if (modo === 'ultimo') btnLast.click();
+}
 
-    if (state.type === 'PROGRAM_END') {
+function atualizaPainelEntrada() {
+    if (!painelEntrada) return;
+    const mostra = aguardandoEntrada && currentStepIndex === history.length - 1;
+    painelEntrada.hidden = !mostra;
+    if (mostra) campoEntrada.focus();
+}
+
+if (campoEntrada) {
+    campoEntrada.addEventListener('keydown', (event) => {
+        if (event.key === 'Enter') { event.preventDefault(); enviaEntrada(campoEntrada.value); }
+        else if (event.key === 'd' && event.ctrlKey) { event.preventDefault(); enviaEntrada(null); }
+    });
+    btnEnviarEntrada.addEventListener('click', () => enviaEntrada(campoEntrada.value));
+    btnEof.addEventListener('click', () => enviaEntrada(null));
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Estado de cada passo
+// ═══════════════════════════════════════════════════════════════════════
+
+function applyState(state) {
+    renderizaSaida(currentStepIndex);
+
+    if (visaoMemoria && state.pos !== undefined && state.pos !== ultimaPosicaoDesenhada) {
+        visaoMemoria.irPara(state.pos);
+        ultimaPosicaoDesenhada = state.pos;
+        renderMemory(visaoMemoria);
+        updateWatchPanel(visaoMemoria);
+    }
+
+    if (state.type === 'ERROR' || state.type === 'PROGRAM_END') {
         updateLineHighlights(null, state.previousLine);
         highlightASTNode(null);
     } else if (state.type === 'STEP') {
         updateLineHighlights(state.nextLine, state.previousLine);
         highlightASTNode(state.nextLine);
+    } else if (state.type === 'INPUT_REQUEST') {
+        updateLineHighlights(state.previousLine, null);
     }
+    atualizaPainelEntrada();
 }
 
-function rebuildOutput() {
-    outputPanel.replaceChildren();
-    const textoPrograma = document.createElement('span');
-    outputPanel.append(textoPrograma);
-    let texto = '';
-    for (let i = 0; i <= currentStepIndex; i++) {
-        const passo = history[i];
-        if (passo.type === 'TERMINAL_PRINT') texto += passo.output;
-        else if (passo.type === 'ERROR' || passo.type === 'PROGRAM_END') {
-            const aviso = document.createElement('div');
-            aviso.className = passo.type === 'ERROR' ? 'saida-erro' : 'saida-fim';
-            aviso.textContent = passo.type === 'ERROR' ? passo.message : `Fim do programa (código ${passo.exitCode})`;
-            outputPanel.append(aviso);
+// ── Saída incremental ────────────────────────────────────────────────
+
+function reiniciaSaida() {
+    saidaExibidaAte = -1;
+    filhosNaSaida = 0; textoNoFim = 0; fimEhTexto = false; ultimaPosicao = 0;
+}
+
+// O que cada evento acrescenta ao painel de saída
+function contribuicaoDeSaida(evento) {
+    switch (evento.type) {
+        case 'TERMINAL_PRINT':
+            return evento.fluxo === 'stderr' ? { tag: 'span', classe: 'saida-stderr', texto: evento.output } : { texto: evento.output };
+        case 'INPUT_ECHO': return { tag: 'span', classe: 'saida-eco', texto: evento.texto };
+        case 'AVISO': return { tag: 'div', classe: 'saida-aviso', texto: '⚠ ' + evento.mensagem };
+        case 'ERROR': return { tag: 'div', classe: 'saida-erro', texto: evento.message };
+        case 'PROGRAM_END': return { tag: 'div', classe: 'saida-fim', texto: `Fim do programa (código ${evento.exitCode})` };
+    }
+    return null;
+}
+
+// Guarda o evento no histórico com a posição da memória e o tamanho da saída depois dele
+function registraEvento(evento) {
+    if (evento.pos === undefined) evento.pos = ultimaPosicao;
+    ultimaPosicao = evento.pos;
+    const c = contribuicaoDeSaida(evento);
+    if (c) {
+        if (c.tag === undefined) {
+            if (fimEhTexto) textoNoFim += c.texto.length;
+            else { filhosNaSaida++; textoNoFim = c.texto.length; fimEhTexto = true; }
+        } else {
+            filhosNaSaida++; textoNoFim = 0; fimEhTexto = false;
         }
     }
-    textoPrograma.textContent = texto;
+    evento.marcaSaida = { filhos: filhosNaSaida, texto: textoNoFim, fimEhTexto };
+    history.push(evento);
 }
 
-function ehTerminador(valor) {
-    return valor === '\0' || valor === 0;
+function aplicaContribuicao(evento) {
+    const c = contribuicaoDeSaida(evento);
+    if (!c) return;
+    if (c.tag === undefined) {
+        const ultimo = outputPanel.lastChild;
+        if (ultimo && ultimo.nodeType === 3) ultimo.appendData(c.texto);
+        else outputPanel.appendChild(document.createTextNode(c.texto));
+    } else {
+        const el = document.createElement(c.tag);
+        el.className = c.classe;
+        el.textContent = c.texto;
+        outputPanel.appendChild(el);
+    }
 }
 
-function exibeValorMemoria(valor, tipo) {
-    const ehChar = typeof tipo === 'string' && tipo.includes('char') && !tipo.includes('*');
-    if (ehChar && ehTerminador(valor)) return '<span class="null-terminator">\\0</span>';
-    if (ehChar && typeof valor === 'string') return escapaHtml(`'${valor}'`);
-    if (ehChar && typeof valor === 'number') return escapaHtml(`'${String.fromCharCode(valor)}' (${valor})`);
-    return escapaHtml(valor);
+// Deixa o painel como ele estava depois do evento 'indice', mexendo só no que mudou
+function renderizaSaida(indice) {
+    if (indice < 0) { outputPanel.replaceChildren(); saidaExibidaAte = -1; return; }
+    if (saidaExibidaAte > indice) {
+        const marca = history[indice].marcaSaida;
+        while (outputPanel.childNodes.length > marca.filhos) outputPanel.lastChild.remove();
+        const ultimo = outputPanel.lastChild;
+        if (marca.fimEhTexto && ultimo && ultimo.nodeType === 3 && ultimo.data.length > marca.texto) {
+            ultimo.deleteData(marca.texto, ultimo.data.length - marca.texto);
+        }
+    } else {
+        if (saidaExibidaAte < 0) outputPanel.replaceChildren();
+        for (let i = saidaExibidaAte + 1; i <= indice; i++) aplicaContribuicao(history[i]);
+    }
+    saidaExibidaAte = indice;
+    outputPanel.scrollTop = outputPanel.scrollHeight;
+}
+
+// Compatibilidade: refaz a saída inteira até o passo atual
+function rebuildOutput() {
+    saidaExibidaAte = -1;
+    renderizaSaida(currentStepIndex);
 }
 
 function mostraAviso(texto) {
@@ -260,15 +403,92 @@ function highlightASTNode(line) {
 }
 
 // ═══════════════════════════════════════════════════════════════════════
-// Memory Visualization — com suporte a structs
+// Memória
 // ═══════════════════════════════════════════════════════════════════════
 
-function renderMemory(memoryManager) {
-    memoryVisualizer.innerHTML = '';
-    if (!memoryManager || memoryManager.allocations.size === 0) return;
+const LIMITE_CELULAS = 64;      // arrays grandes: só as primeiras células (PERF-04)
+const LIMITE_LINHAS_2D = 16;
+const LIMITE_ELEMENTOS_STRUCT = 16;
+const ORDEM_REGIOES = { STACK: 0, GLOBAL: 1, HEAP: 2, RODATA: 3 };
 
-    memoryManager.allocations.forEach((meta, startAddress) => {
-        if (!meta.active) return;
+function ehTerminador(valor) {
+    return valor === '\0' || valor === 0;
+}
+
+function ehTipoChar(tipo) {
+    return typeof tipo === 'string' && /\bchar\b/.test(tipo) && !tipo.includes('*') && !tipo.includes('[');
+}
+
+function ehTipoPonteiro(tipo) {
+    return typeof tipo === 'string' && /\*\s*(const\s*)?$/.test(tipo);
+}
+
+// Valor de uma célula para exibição
+function exibeValorMemoria(valor, tipo) {
+    if (valor === null || valor === undefined) return '<span class="uninitialized-memory">lixo</span>';
+    if (ehTipoChar(tipo)) {
+        if (ehTerminador(valor)) return '<span class="null-terminator">\\0</span>';
+        if (typeof valor === 'string') return escapaHtml(`'${valor}'`);
+        const escapes = { 10: '\\n', 9: '\\t', 13: '\\r' };
+        if (escapes[valor]) return escapaHtml(`'${escapes[valor]}' (${valor})`);
+        if (valor >= 32 && valor < 127) return escapaHtml(`'${String.fromCharCode(valor)}' (${valor})`);
+        return escapaHtml(String(valor));
+    }
+    if (typeof valor === 'number' && typeof tipo === 'string') {
+        if (/\bfloat\b/.test(tipo) && !ehTipoPonteiro(tipo)) return escapaHtml(String(Number(valor.toPrecision(7))));
+        if (/\bdouble\b/.test(tipo) && !ehTipoPonteiro(tipo)) return escapaHtml(String(Number(valor.toPrecision(15))));
+    }
+    return escapaHtml(valor);
+}
+
+// Para onde um ponteiro aponta: "v[1]", "x", "malloc(20)[+4]"
+function destinoDoPonteiro(mem, endereco) {
+    if (!endereco) return 'NULL';
+    for (const [inicio, meta] of mem.allocations) {
+        const tamanho = meta.tamanhoTotal || meta.byteSize || 1;
+        if (endereco < inicio || endereco >= inicio + tamanho) continue;
+        const deslocamento = endereco - inicio;
+        if (!meta.active) return `${meta.name} (liberado)`;
+        if (deslocamento === 0) return meta.name;
+        if (meta.isArray && meta.byteSize && deslocamento % meta.byteSize === 0) return `${meta.name}[${deslocamento / meta.byteSize}]`;
+        return `${meta.name} + ${deslocamento}`;
+    }
+    return null;
+}
+
+function textoDeCharArray(mem, inicio, limite) {
+    const bytes = [];
+    for (let k = 0; k < limite; k++) {
+        const v = mem.read(inicio + k);
+        if (v === null || v === 0) break;
+        bytes.push(Number(v) & 0xFF);
+    }
+    try { return new TextDecoder().decode(Uint8Array.from(bytes)); } catch (e) { return String.fromCharCode(...bytes); }
+}
+
+function resumoStruct(mem, endereco, nomeStruct, profundidade = 0) {
+    const def = TypeSystem.pegaStructDef(nomeStruct);
+    if (!def || profundidade > 2) return '{...}';
+    const partes = def.fields.map((campo) => {
+        const e = endereco + campo.offset;
+        if (campo.ehArray && ehTipoChar(campo.type)) return `${campo.name}: "${textoDeCharArray(mem, e, campo.totalLength)}"`;
+        if (campo.ehArray) return `${campo.name}: [...]`;
+        if (/^(const )?struct /.test(campo.type) && !ehTipoPonteiro(campo.type)) return `${campo.name}: ${resumoStruct(mem, e, campo.type.replace(/^(const )?struct /, ''), profundidade + 1)}`;
+        const v = mem.read(e);
+        return `${campo.name}: ${v === null ? '?' : (ehTipoChar(campo.type) && v >= 32 && v < 127 ? `'${String.fromCharCode(v)}'` : v)}`;
+    });
+    return `{${partes.join(', ')}}`;
+}
+
+function renderMemory(mem) {
+    memoryVisualizer.innerHTML = '';
+    if (!mem || mem.allocations.size === 0) return;
+
+    const alocacoes = [...mem.allocations.entries()]
+        .filter(([, meta]) => meta.active)
+        .sort((a, b) => (ORDEM_REGIOES[a[1].region] - ORDEM_REGIOES[b[1].region]) || (a[0] - b[0]));
+
+    for (const [startAddress, meta] of alocacoes) {
         const itemDiv = document.createElement('div');
         itemDiv.className = 'memory-item';
         itemDiv.style.cursor = 'pointer';
@@ -278,86 +498,92 @@ function renderMemory(memoryManager) {
             e.preventDefault();
             if (meta.name && !meta.name.startsWith('"') && !meta.name.startsWith('malloc') && !meta.name.startsWith('(')) {
                 watchedVariables.add(meta.name);
-                updateWatchPanel(memoryManager);
+                updateWatchPanel(mem);
             }
         });
 
         const regionBadge = `<span class="region-badge bg-${meta.region.toLowerCase()}">${meta.region}</span>`;
 
-        // ── Struct rendering ──────────────────────────────────────────
         if (meta.isStruct) {
             let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge}`;
-            html += ` <span style="color:#7e57c2; font-size:0.85em; font-weight:bold;">struct ${escapaHtml(meta.structName)}</span>`;
-            html += `<br><span style="color:#666; font-size:0.8em;">(${meta.totalSize} bytes | Addr: ${startAddress})</span></div>`;
-
-            html += `<div class="struct-fields-container" style="margin-top: 8px; border: 2px solid #7e57c2; border-radius: 6px; overflow: hidden;">`;
-            html += `<div style="background: #ede7f6; padding: 4px 8px; font-size: 0.8em; font-weight: bold; color: #4a148c; border-bottom: 1px solid #ce93d8;">Campos da struct</div>`;
-
+            html += ` <span class="memoria-tipo-struct">${meta.ehUnion ? 'union' : 'struct'} ${escapaHtml(meta.structName)}</span>`;
+            html += `<br><span class="memoria-detalhe">(${meta.totalSize} bytes | Addr: ${startAddress})</span></div>`;
+            html += `<div class="struct-fields-container"><div class="struct-fields-titulo">Campos da struct</div>`;
             for (const field of meta.fields) {
                 const addr = startAddress + field.offset;
-
                 if (field.ehArray) {
-                    html += `<div style="padding: 6px 8px; border-bottom: 1px solid #e0e0e0;">`;
-                    html += `<span style="color:#1976d2; font-weight:bold;">.${field.name}</span>`;
-                    html += ` <span style="color:#888; font-size:0.8em;">(${field.type}[${field.totalLength}] offset:${field.offset})</span>`;
-                    html += `<div class="array-container" style="margin-top: 4px;">`;
+                    const tamanhoElemento = TypeSystem.getSize(field.type);
+                    html += `<div class="struct-campo">`;
+                    html += `<span class="struct-campo-nome">.${escapaHtml(field.name)}</span>`;
+                    html += ` <span class="memoria-detalhe">(${escapaHtml(field.type)}[${field.totalLength}] offset:${field.offset})</span>`;
+                    if (ehTipoChar(field.type)) html += ` <span class="memoria-string">"${escapaHtml(textoDeCharArray(mem, addr, field.totalLength))}"</span>`;
+                    html += `<div class="array-container">`;
                     for (let k = 0; k < Math.min(field.totalLength, 32); k++) {
-                        const cellAddr = addr + (k * TypeSystem.getSize(field.type));
-                        const val = memoryManager.ram.has(cellAddr) ? memoryManager.ram.get(cellAddr) : null;
-                        const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, field.type);
-                        html += `<div class="array-cell" title="RAM: ${cellAddr}"><span class="array-index">[${k}]</span>${display}</div>`;
+                        const cellAddr = addr + (k * tamanhoElemento);
+                        html += `<div class="array-cell" title="RAM: ${cellAddr}"><span class="array-index">[${k}]</span>${exibeValorMemoria(mem.read(cellAddr), field.type)}</div>`;
                     }
-                    if (field.totalLength > 32) html += `<div class="array-cell">...</div>`;
+                    if (field.totalLength > 32) html += `<div class="array-cell">... +${field.totalLength - 32}</div>`;
                     html += `</div></div>`;
+                } else if (/^(const )?struct /.test(field.type) && !ehTipoPonteiro(field.type)) {
+                    html += `<div class="struct-campo struct-campo--linha"><span><span class="struct-campo-nome">.${escapaHtml(field.name)}</span> <span class="memoria-detalhe">(${escapaHtml(field.type)})</span></span>`;
+                    html += `<span class="struct-campo-valor">${escapaHtml(resumoStruct(mem, addr, field.type.replace(/^(const )?struct /, '')))}</span></div>`;
                 } else {
-                    const val = memoryManager.ram.has(addr) ? memoryManager.ram.get(addr) : null;
-                    const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, field.type);
-                    html += `<div style="padding: 6px 8px; border-bottom: 1px solid #e0e0e0; display: flex; justify-content: space-between; align-items: center;">`;
-                    html += `<span><span style="color:#1976d2; font-weight:bold;">.${field.name}</span> <span style="color:#888; font-size:0.8em;">(${field.type})</span></span>`;
-                    html += `<span style="font-family: monospace; font-weight: bold; color: #2e7d32;">${display}</span>`;
-                    html += `</div>`;
+                    const val = mem.read(addr);
+                    const destino = ehTipoPonteiro(field.type) && val !== null ? destinoDoPonteiro(mem, val) : null;
+                    html += `<div class="struct-campo struct-campo--linha"><span><span class="struct-campo-nome">.${escapaHtml(field.name)}</span> <span class="memoria-detalhe">(${escapaHtml(field.type)})</span></span>`;
+                    html += `<span class="struct-campo-valor">${exibeValorMemoria(val, field.type)}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''}</span></div>`;
                 }
             }
             html += `</div>`;
             itemDiv.innerHTML = html;
-            itemDiv.style.borderLeftColor = '#7e57c2';
-        }
-        // ── Array rendering ───────────────────────────────────────────
-        else if (meta.isArray) {
-            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge} <br><span style="color:#666; font-size:0.8em;">(Dimensões: [${meta.dimensions.join('][')}] | Total: ${meta.totalLength * meta.byteSize} bytes)</span></div>`;
+            itemDiv.classList.add('memory-item--struct');
+        } else if (meta.isArray) {
+            const ehStructElemento = /^struct /.test(meta.type);
+            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge} <br><span class="memoria-detalhe">(${escapaHtml(meta.type)}[${meta.dimensions.join('][')}] | ${meta.totalLength * meta.byteSize} bytes | Addr: ${startAddress})</span></div>`;
+            if (ehTipoChar(meta.type)) html += `<div class="memoria-string">"${escapaHtml(textoDeCharArray(mem, startAddress, Math.min(meta.totalLength, 256)))}"</div>`;
 
-            if (meta.dimensions.length === 2) {
+            if (ehStructElemento) {
+                const nomeStruct = meta.type.replace(/^struct /, '');
+                const n = Math.min(meta.totalLength, LIMITE_ELEMENTOS_STRUCT);
+                html += `<div class="array-structs">`;
+                for (let i = 0; i < n; i++) {
+                    const addr = startAddress + i * meta.byteSize;
+                    html += `<div class="array-struct-item" title="RAM: ${addr}"><span class="array-index">[${i}]</span> ${escapaHtml(resumoStruct(mem, addr, nomeStruct))}</div>`;
+                }
+                if (meta.totalLength > n) html += `<div class="array-struct-item">... +${meta.totalLength - n} elementos</div>`;
+                html += `</div>`;
+            } else if (meta.dimensions.length === 2) {
                 const rows = meta.dimensions[0]; const cols = meta.dimensions[1];
-                html += `<div style="display: grid; grid-template-columns: repeat(${cols}, max-content); gap: 2px; background: #aaa; border: 1px solid #aaa; padding: 2px; border-radius: 4px; margin-top: 5px; width: max-content;">`;
-                for (let r = 0; r < rows; r++) {
-                    for (let c = 0; c < cols; c++) {
+                const linhas = Math.min(rows, LIMITE_LINHAS_2D), colunas = Math.min(cols, LIMITE_LINHAS_2D);
+                html += `<div class="array-2d" style="grid-template-columns: repeat(${colunas + (cols > colunas ? 1 : 0)}, max-content);">`;
+                for (let r = 0; r < linhas; r++) {
+                    for (let c = 0; c < colunas; c++) {
                         const addr = startAddress + (((r * cols) + c) * meta.byteSize);
-                        const val = memoryManager.read(addr);
-                        const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, meta.type);
-                        html += `<div style="background: #fff; padding: 8px; text-align: center; min-width: 45px;" title="RAM: ${addr}"><span style="display:block; font-size:0.7em; color:#888;">[${r}][${c}]</span>${display}</div>`;
+                        html += `<div class="array-2d-celula" title="RAM: ${addr}"><span class="array-2d-indice">[${r}][${c}]</span>${exibeValorMemoria(mem.read(addr), meta.type)}</div>`;
                     }
+                    if (cols > colunas) html += `<div class="array-2d-celula">…</div>`;
                 }
                 html += `</div>`;
+                if (rows > linhas) html += `<div class="memoria-detalhe">... +${rows - linhas} linhas</div>`;
             } else {
+                const n = Math.min(meta.totalLength, LIMITE_CELULAS);
                 html += `<div class="array-container">`;
-                for (let i = 0; i < meta.totalLength; i++) {
+                for (let i = 0; i < n; i++) {
                     const addr = startAddress + (i * meta.byteSize);
-                    const val = memoryManager.read(addr);
-                    const display = val === null ? '<span class="uninitialized-memory">lixo</span>' : exibeValorMemoria(val, meta.type);
-                    html += `<div class="array-cell" title="RAM: ${addr}"><span class="array-index">[${i}]</span>${display}</div>`;
+                    html += `<div class="array-cell" title="RAM: ${addr}"><span class="array-index">[${i}]</span>${exibeValorMemoria(mem.read(addr), meta.type)}</div>`;
                 }
+                if (meta.totalLength > n) html += `<div class="array-cell">... +${meta.totalLength - n}</div>`;
                 html += `</div>`;
             }
             itemDiv.innerHTML = html;
-        }
-        // ── Scalar rendering ──────────────────────────────────────────
-        else {
-            const val = memoryManager.read(startAddress);
+        } else {
+            const val = mem.read(startAddress);
             const display = val === null ? '<span class="uninitialized-memory">Não inic.</span>' : exibeValorMemoria(val, meta.type);
-            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display} ${regionBadge} <div style="font-size: 0.8em; color: #888; margin-top: 4px;">Tipo: ${escapaHtml(meta.type)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
+            const destino = ehTipoPonteiro(meta.type) && val !== null ? destinoDoPonteiro(mem, val) : null;
+            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(meta.type)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
         }
         memoryVisualizer.appendChild(itemDiv);
-    });
+    }
 }
 
 function enterExecutionMode(source) {
@@ -381,7 +607,7 @@ function updateLineHighlights(nextL, prevL) {
     }
 }
 
-function updateWatchPanel(memoryManager) {
+function updateWatchPanel(mem) {
     if (watchedVariables.size === 0) {
         watchPanel.innerHTML = '<p class="empty-msg">Clique direito em uma variável para observá-la</p>';
         return;
@@ -392,25 +618,24 @@ function updateWatchPanel(memoryManager) {
         watchItem.className = 'watch-item';
         let value = 'não encontrada';
         let found = false;
-        memoryManager.allocations.forEach((meta, addr) => {
+        mem.allocations.forEach((meta, addr) => {
             if (meta.active && meta.name === varName) {
                 found = true;
                 if (meta.isStruct) {
-                    const fieldVals = meta.fields.map(f => {
-                        const val = memoryManager.ram.has(addr + f.offset) ? memoryManager.ram.get(addr + f.offset) : '?';
-                        return `${f.name}: ${val}`;
-                    });
-                    value = `{${fieldVals.join(', ')}}`;
+                    value = resumoStruct(mem, addr, meta.structName);
+                } else if (meta.isArray && ehTipoChar(meta.type)) {
+                    value = `"${textoDeCharArray(mem, addr, meta.totalLength)}"`;
                 } else if (meta.isArray) {
                     const values = [];
                     for (let i = 0; i < Math.min(meta.totalLength, 5); i++) {
-                        const v = memoryManager.read(addr + (i * meta.byteSize));
+                        const v = mem.read(addr + (i * meta.byteSize));
                         values.push(v === null ? '?' : v);
                     }
                     value = `[${values.join(', ')}${meta.totalLength > 5 ? ', ...' : ''}]`;
                 } else {
-                    const v = memoryManager.read(addr);
+                    const v = mem.read(addr);
                     value = v === null ? 'não inicializada' : v;
+                    if (v !== null && ehTipoChar(meta.type) && v >= 32 && v < 127) value = `'${String.fromCharCode(v)}' (${v})`;
                 }
             }
         });
@@ -426,7 +651,7 @@ function updateWatchPanel(memoryManager) {
         watchItem.querySelector('.watch-item-value').textContent = found ? String(value) : 'fora de escopo';
         watchItem.querySelector('.watch-item-remove').addEventListener('click', () => {
             watchedVariables.delete(varName);
-            updateWatchPanel(memoryManager);
+            updateWatchPanel(mem);
         });
         watchPanel.appendChild(watchItem);
     });
@@ -439,10 +664,7 @@ function toggleButtons(isExec) {
     btnExportAST.style.display = isExec ? 'inline-block' : 'none';
     [btnFirst, btnPrev, btnPlay, btnNext, btnLast].forEach(b => b.disabled = !isExec);
     speedControl.disabled = !isExec;
-    if (!isExec && autoPlayInterval) {
-        clearInterval(autoPlayInterval); autoPlayInterval = null;
-        btnPlay.textContent = '▶ Play'; btnPlay.classList.remove('playing');
-    }
+    if (!isExec) paraPlay();
 }
 
 // ═══════════════════════════════════════════════════════════════════════
@@ -1063,6 +1285,8 @@ examplesDropdown.addEventListener('change', (event) => {
     if (selectedExample && examples[selectedExample]) {
         codeEditor.value = examples[selectedExample];
         examplesDropdown.value = '';
+        // Avisa o painel de arquivos: um exemplo recém-carregado não é alteração do aluno
+        codeEditor.dispatchEvent(new CustomEvent('ifscee:conteudo-carregado'));
     }
 });
 
@@ -1071,6 +1295,9 @@ examplesDropdown.addEventListener('change', (event) => {
 // ═══════════════════════════════════════════════════════════════════════
 
 document.addEventListener('keydown', (event) => {
+    // Atalhos não valem enquanto se digita num campo (entrada do programa, por exemplo)
+    const alvo = event.target;
+    if (alvo && alvo !== codeEditor && (alvo.tagName === 'INPUT' || alvo.tagName === 'TEXTAREA' || alvo.tagName === 'SELECT' || alvo.isContentEditable)) return;
     if (codeEditor.style.display !== 'none') {
         if (event.ctrlKey && event.key === 'Enter') { event.preventDefault(); btnPrepare.click(); }
         return;

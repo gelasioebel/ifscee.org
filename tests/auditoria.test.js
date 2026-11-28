@@ -22,7 +22,8 @@ describe('auditoria: programas de aluno comparados com o gcc', () => {
 });
 
 function verificaCaso(caso) {
-    const ifscee = runC(caso.code);
+    const entrada = caso.entrada || '';
+    const ifscee = runC(caso.code, entrada);
 
     if (caso.espera === 'erro') {
         expect(ifscee.erro, 'o IFSCee deveria acusar erro').toBeTruthy();
@@ -30,7 +31,7 @@ function verificaCaso(caso) {
         return;
     }
 
-    const gcc = rodaGccDetalhado(caso.code);
+    const gcc = rodaGccDetalhado(caso.code, entrada);
     if (!gcc.compilou || gcc.sinal) {
         throw new Error(`o gcc não executou ${caso.id}: ${gcc.erro}`);
     }
