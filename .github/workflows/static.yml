@@ -40,14 +40,21 @@ jobs:
       - name: Install deps
         run: npm ci
 
-      - name: Check JavaScript syntax
-        run: |
-          for arquivo in ifscee/*.js tests/helpers/*.js tests/auditoria/*.js tests/programas/*.js; do
-            node --check "$arquivo"
-          done
+      # ESLint (CI-06): erros de sintaxe, variáveis não declaradas ou sem uso, regex suspeitas
+      - name: Lint
+        run: npm run lint
 
-      - name: Run tests
-        run: npm test
+      # Testes com cobertura; abaixo dos limites do vitest.config.mjs, o passo falha
+      - name: Run tests with coverage
+        run: npm run test:cobertura
+
+      - name: Upload coverage report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cobertura
+          path: coverage/
+          retention-days: 7
 
   stage:
     needs: test

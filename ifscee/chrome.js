@@ -335,6 +335,7 @@ window.IFSCeeDialogo = (function () {
         const nome = String(bruto || '').trim();
         if (!nome) return { erro: 'Digite um nome para o arquivo.' };
         if (nome.length > 60) return { erro: 'Use no máximo 60 caracteres.' };
+        // eslint-disable-next-line no-control-regex -- recusa caracteres de controle no nome do arquivo
         if (/[\\/:*?"<>|\u0000-\u001f]/.test(nome)) return { erro: 'O nome não pode ter \\ / : * ? " < > | nem caracteres de controle.' };
         if (/^\.+$/.test(nome)) return { erro: 'Escolha um nome com letras ou números.' };
         return { nome: /\.[A-Za-z0-9]{1,4}$/.test(nome) ? nome : nome + '.c' };

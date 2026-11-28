@@ -56,6 +56,18 @@ describe('site publicado', () => {
         expect(quebrados).toEqual([]);
     });
 
+    test('todo url() das folhas de estilo existe no site', () => {
+        const quebrados = [];
+        for (const folha of arquivos.filter((a) => a.endsWith('.css'))) {
+            const css = readFileSync(join(site, folha), 'utf8');
+            for (const [, bruto] of css.matchAll(/url\(\s*['"]?([^'")]+)['"]?\s*\)/g)) {
+                if (/^(data:|https?:|#)/.test(bruto)) continue;
+                if (!existsSync(resolve(join(site, dirname(folha)), bruto.split(/[?#]/)[0]))) quebrados.push(`${folha} → ${bruto}`);
+            }
+        }
+        expect(quebrados).toEqual([]);
+    });
+
     test('as âncoras internas do manual apontam para seções que existem', () => {
         const html = readFileSync(join(site, 'ifscee/manual.html'), 'utf8');
         const ids = new Set([...html.matchAll(/\sid="([^"]+)"/g)].map((m) => m[1]));

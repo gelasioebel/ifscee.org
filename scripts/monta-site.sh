@@ -25,7 +25,7 @@ copia() {
 
 # Página inicial
 copia index.html favicon.svg
-copia src/style.css src/Lexend/Lexend-VariableFont_wght.subset.woff src/Lexend/OFL.txt
+copia src/style.css src/Lexend/Lexend-VariableFont_wght.subset.woff2 src/Lexend/OFL.txt
 # Interpretador e manual
 copia ifscee/index.html ifscee/manual.html ifscee/style.css ifscee/favicon.svg
 copia ifscee/tema.js ifscee/preprocessor.js ifscee/lexer.js ifscee/parser.js ifscee/interpreter.js
