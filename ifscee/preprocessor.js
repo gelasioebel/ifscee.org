@@ -33,9 +33,10 @@ class IFSCeePreprocessor {
                 if (directive === '#include') { processedLines.push(''); }
                 else if (directive === '#define') {
                     if (shouldKeep) {
-                        const match = trimmedLine.match(/#define\s+(\w+)(?:\(([^)]+)\))?\s+(.*)/);
+                        const match = removeComentarios(trimmedLine).match(/^#\s*define\s+(\w+)(?:\(([^)]*)\))?(?:\s+(.*))?$/);
                         if (match) {
-                            this.macros.set(match[1], { params: match[2] ? match[2].split(',').map(p => p.trim()) : null, value: match[3] });
+                            const params = match[2] !== undefined ? match[2].split(',').map(p => p.trim()).filter(Boolean) : null;
+                            this.macros.set(match[1], { params, value: match[3] || '' });
                         }
                     }
                     processedLines.push('');
@@ -53,25 +54,46 @@ class IFSCeePreprocessor {
                 else { processedLines.push(''); }
             } else {
                 if (shouldKeep) {
-                    let expandedLine = line;
-                    for (const [name, macro] of this.macros.entries()) {
-                        if (!macro.params) {
-                            expandedLine = expandedLine.replace(new RegExp(`\\b${name}\\b`, 'g'), macro.value);
-                        } else {
-                            expandedLine = expandedLine.replace(new RegExp(`\\b${name}\\(([^)]+)\\)`, 'g'), (match, argsStr) => {
-                                const args = argsStr.split(',').map(a => a.trim());
-                                let result = macro.value;
-                                macro.params.forEach((param, index) => { result = result.replace(new RegExp(`\\b${param}\\b`, 'g'), args[index]); });
-                                return result;
-                            });
-                        }
-                    }
-                    processedLines.push(expandedLine);
+                    processedLines.push(expandeForaDeLiterais(line, (codigo) => this.expandeMacros(codigo)));
                 } else { processedLines.push(''); }
             }
         }
         return processedLines.join('\n');
     }
+
+    expandeMacros(codigo) {
+        let expandedLine = codigo;
+        for (const [name, macro] of this.macros.entries()) {
+            if (!macro.params) {
+                expandedLine = expandedLine.replace(new RegExp(`\\b${name}\\b`, 'g'), macro.value);
+            } else {
+                expandedLine = expandedLine.replace(new RegExp(`\\b${name}\\(([^)]+)\\)`, 'g'), (match, argsStr) => {
+                    const args = argsStr.split(',').map(a => a.trim());
+                    let result = macro.value;
+                    macro.params.forEach((param, index) => { result = result.replace(new RegExp(`\\b${param}\\b`, 'g'), args[index]); });
+                    return result;
+                });
+            }
+        }
+        return expandedLine;
+    }
+}
+
+function removeComentarios(linha) {
+    let saida = '';
+    let emString = false;
+    for (let i = 0; i < linha.length; i++) {
+        const c = linha[i];
+        if (c === '"' && linha[i - 1] !== '\\') emString = !emString;
+        if (!emString && c === '/' && linha[i + 1] === '/') break;
+        saida += c;
+    }
+    return saida.trim();
+}
+
+function expandeForaDeLiterais(linha, expande) {
+    return linha.replace(/("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|([^"']+)/g,
+        (trecho, literal, codigo) => literal ? literal : expande(codigo));
 }
 
 if (typeof module !== 'undefined' && module.exports) {
