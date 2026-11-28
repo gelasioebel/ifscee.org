@@ -337,6 +337,45 @@ describe('interface: arquivos', () => {
     });
 });
 
+describe('interface: arquivos do programa', () => {
+    test('fopen lê o painel Arquivos, a aba mostra cada arquivo passo a passo e salva no painel', async () => {
+        const p = await abrePagina({ arquivos: { 'dados.txt': '5 7' } });
+        await espera(50);
+        p.roda('#include <stdio.h>\nint main() {\n    FILE *e = fopen("dados.txt", "r");\n    int a, b;\n    fscanf(e, "%d %d", &a, &b);\n    fclose(e);\n    FILE *s = fopen("soma.txt", "w");\n    fprintf(s, "%d\\n", a + b);\n    fclose(s);\n    return 0;\n}');
+        // Na linha do fscanf, o FILE aparece na memória
+        for (let k = 0; k < 20 && p.linhaAtual() !== 5; k++) p.clica('btn-next');
+        expect(p.memoria().some((t) => t.startsWith('FILE para "dados.txt"'))).toBe(true);
+        p.clica('btn-last');
+        expect(p.saida()).toContain('Fim do programa (código 0)');
+        expect(p.el('contador-arquivos').textContent).toBe('2');
+
+        p.clica('aba-arquivos');
+        expect(p.el('output-panel').hidden).toBe(true);
+        expect(p.el('aba-arquivos').getAttribute('aria-selected')).toBe('true');
+        const cartao = (nome) => p.d.querySelector(`#arquivos-programa .arquivo-cartao[aria-label="Arquivo ${nome}"]`);
+        expect([...p.d.querySelectorAll('#arquivos-programa .arquivo-cartao')].length).toBe(2);
+        expect(cartao('soma.txt').querySelector('.arquivo-conteudo').textContent).toBe('12\n');
+        expect(cartao('soma.txt').textContent).toContain('fechado');
+
+        // Voltando para antes do fprintf, soma.txt está aberto, vazio, com o cursor no começo
+        for (let k = 0; k < 20 && p.linhaAtual() !== 8; k++) p.clica('btn-prev');
+        expect(p.linhaAtual()).toBe(8);
+        expect(cartao('soma.txt').querySelector('.arquivo-conteudo__vazio')).not.toBeNull();
+        expect(cartao('soma.txt').querySelector('.arquivo-cursor')).not.toBeNull();
+        expect(cartao('soma.txt').textContent).toContain('aberto com "w"');
+
+        p.clica('btn-last');
+        cartao('soma.txt').querySelector('button[aria-label="Salvar soma.txt no painel Arquivos"]').click();
+        await espera(50);
+        expect(p.armazenamento.mapa.get('soma.txt').code).toBe('12\n');
+        expect(p.d.querySelector('.file-item[data-name="soma.txt"]')).not.toBeNull();
+
+        p.clica('aba-saida');
+        expect(p.el('output-panel').hidden).toBe(false);
+        expect(p.el('arquivos-programa').hidden).toBe(true);
+    });
+});
+
 describe('interface: passos e editor', () => {
     test('Próximo avança uma linha por clique, sem cliques extras para memória e saída', async () => {
         const p = await abrePagina();

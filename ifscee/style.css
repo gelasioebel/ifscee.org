@@ -495,6 +495,58 @@ body {
 /* ============ EMPTY ============ */
 .empty-msg { color: var(--text-muted); font-style: italic; }
 
+/* ============ ABAS DA SAÍDA ============ */
+.abas { display: flex; gap: 4px; min-width: 0; }
+.aba {
+    padding: 2px 8px 4px;
+    border: none; border-bottom: 2px solid transparent;
+    background: transparent; color: var(--text-secondary);
+    font: inherit; font-size: 0.95rem; font-weight: 600; cursor: pointer;
+    white-space: nowrap;
+}
+.aba:hover { color: var(--text-primary); }
+.aba--ativa { color: var(--text-primary); border-bottom-color: var(--accent); }
+.aba__contador {
+    display: inline-block; min-width: 1.4em; padding: 0 5px; margin-left: 2px;
+    border-radius: 999px; background: var(--accent); color: #ffffff;
+    font-size: 0.75rem; line-height: 1.4; text-align: center;
+}
+
+/* ============ ARQUIVOS DO PROGRAMA ============ */
+.arquivos-programa { overflow: auto; display: flex; flex-direction: column; gap: 10px; }
+.arquivo-cartao {
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg-elevated);
+}
+.arquivo-cartao__topo {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px;
+    padding: 6px 10px; border-bottom: 1px solid var(--border-soft);
+}
+.arquivo-cartao__nome { font-family: var(--font-code); font-weight: 700; }
+.arquivo-cartao__info { font-size: 0.8rem; color: var(--text-secondary); }
+.arquivo-cartao__acoes { margin-left: auto; display: flex; gap: 4px; }
+.arquivo-cartao__estado { font-size: 0.8rem; }
+.arquivo-cartao__estado--apagado { color: var(--danger); font-weight: 600; }
+.arquivo-conteudo {
+    margin: 0; padding: 14px 10px 8px; max-height: 220px; overflow: auto;
+    font-family: var(--font-code); font-size: 0.85rem; line-height: 1.45;
+    white-space: pre-wrap; word-break: break-all;
+    background: var(--bg-code); color: var(--text-on-code);
+    border-radius: 0 0 var(--radius-sm) var(--radius-sm);
+}
+.arquivo-conteudo__vazio { opacity: 0.6; font-style: italic; }
+/* Onde o próximo fgetc, fscanf ou fprintf vai ler ou gravar */
+.arquivo-cursor {
+    position: relative;
+    display: inline-block; width: 0; height: 1.2em; margin: 0 -1px;
+    border-left: 2px solid #ffcc00; vertical-align: text-bottom;
+}
+.arquivo-cursor__rotulo {
+    position: absolute; top: -0.95em; left: 2px;
+    white-space: nowrap; line-height: 1; pointer-events: none;
+    font-size: 0.62rem; color: #ffcc00; font-family: var(--font-code);
+}
+
 /* ============ STATUS DO EDITOR ============ */
 .status-editor {
     flex: 1; min-width: 0;

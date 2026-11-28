@@ -220,10 +220,15 @@ window.IFSCeeDialogo = (function () {
     }
 
     // ── Lista de arquivos ────────────────────────────────────────────
+    // Cópia dos arquivos salvos, que o interpretador entrega ao fopen do programa
+    window.IFSCeeArquivosSalvos = new Map();
+
     async function refresh() {
         if (!storage) { renderList([], 'Sem armazenamento neste navegador'); return; }
         try {
-            renderList(await storage.listFiles());
+            const arquivos = await storage.listFiles();
+            window.IFSCeeArquivosSalvos = new Map(arquivos.map((f) => [f.name, typeof f.code === 'string' ? f.code : '']));
+            renderList(arquivos);
         } catch (err) {
             console.warn('Storage: listFiles', err);
             renderList([], 'Não foi possível ler os arquivos salvos');
@@ -390,6 +395,32 @@ window.IFSCeeDialogo = (function () {
             salva();
         }
     });
+
+    // Arquivo gravado pelo programa (aba Arquivos do Programa) vai para o painel Arquivos
+    async function salvaDoPrograma(nome, texto) {
+        if (!storage) {
+            await dialogo.informa({ titulo: 'Sem armazenamento', mensagem: 'Este navegador não deixa guardar arquivos. Use ⬇ para baixar o arquivo.' });
+            return false;
+        }
+        let existente = null;
+        try { existente = await storage.loadFile(nome); } catch (e) { existente = null; }
+        if (existente && existente.code === texto) { status(`"${nome}" já está salvo com este conteúdo.`); return true; }
+        if (existente) {
+            const ok = await dialogo.confirma({ titulo: 'Substituir arquivo?', mensagem: `Já existe "${nome}" no painel Arquivos. Substituir pelo conteúdo que o programa gravou?`, confirmar: 'Substituir', perigoso: true });
+            if (!ok) return false;
+        }
+        try {
+            await storage.saveFile(nome, texto);
+            await refresh();
+            status(`"${nome}" salvo no painel Arquivos.`);
+            return true;
+        } catch (err) {
+            console.warn('Storage: saveFile', err);
+            await dialogo.informa({ titulo: 'Não foi possível salvar', mensagem: `O navegador recusou: ${err && err.message ? err.message : err}.\nUse ⬇ para baixar o arquivo.` });
+            return false;
+        }
+    }
+    window.IFSCeeArquivos = { salvaDoPrograma };
 
     // ── Importar e baixar .c ─────────────────────────────────────────
     if (btnExportar) {

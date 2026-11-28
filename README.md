@@ -23,7 +23,9 @@ tamanho e endereço de cada variável, além da saída do programa e da árvore 
   valor, `printf` com formato errado, função sem `return`, vazamento de memória.
 - Ver erros de sintaxe com linha, coluna e dica ("Faltou ponto e vírgula..."), com a linha
   marcada no editor.
-- Salvar programas no navegador, abrir e baixar arquivos `.c` e começar por 25 exemplos.
+- Ler e gravar arquivos de texto com `fopen`, `fprintf`, `fscanf` e `fgets`: o programa usa os
+  arquivos do painel Arquivos, e a aba Arquivos do Programa mostra o conteúdo a cada passo.
+- Salvar programas no navegador, abrir e baixar arquivos `.c` e começar por 28 exemplos.
 
 O [manual de uso](ifscee/manual.html) explica cada parte da interface e traz tutoriais.
 
@@ -31,12 +33,13 @@ O [manual de uso](ifscee/manual.html) explica cada parte da interface e traz tut
 
 Um subconjunto do C99 voltado às disciplinas introdutórias: os tipos básicos, `struct`,
 `union`, `enum`, `typedef`, arrays, ponteiros (inclusive para função), todos os comandos de
-controle menos `goto`, o pré-processador com macros e compilação condicional, e as funções
-mais usadas de `stdio.h`, `stdlib.h`, `string.h`, `math.h` e `ctype.h`. A saída é conferida
-contra o `gcc` nos testes automáticos.
+controle menos `goto`, o pré-processador com macros e compilação condicional, arquivos de
+texto e as funções mais usadas de `stdio.h`, `stdlib.h`, `string.h`, `math.h` e `ctype.h`. A
+saída, inclusive a dos arquivos gravados, é conferida contra o `gcc` nos testes automáticos.
 
-Ficam de fora, por enquanto: vários arquivos (`#include "meu.h"`), arquivos em disco
-(`fopen`), `goto`, funções variádicas próprias (`stdarg.h`) e a compactação de campos de bits.
+Ficam de fora, por enquanto: vários arquivos-fonte (`#include "meu.h"`), arquivos binários
+(`fread` e `fwrite`), `goto`, funções variádicas próprias (`stdarg.h`) e a compactação de
+campos de bits.
 A lista completa está no apêndice
 [O que o IFSCee suporta](ifscee/manual.html#suporte) do manual.
 
@@ -67,6 +70,7 @@ npm test    # roda todos os testes
 | `tests/programas.test.js` | 30 programas típicos de aluno, com entrada padrão, comparados com o gcc |
 | `tests/interpreter.test.js` | Os programas de `tests/fixtures/c/` |
 | `tests/fases.test.js` | Pré-processador, léxico e parser isolados |
+| `tests/arquivos.test.js` | Programas com arquivos comparados com o gcc (saída e arquivos gravados), erros e voltar passos |
 | `tests/interface.test.js` | A página real no jsdom: passos, entrada, memória, arquivos, editor |
 | `tests/site.test.js` | O site publicado: arquivos, links, âncoras e Content-Security-Policy |
 

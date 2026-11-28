@@ -1,5 +1,5 @@
 const { execFileSync, spawnSync } = require('child_process');
-const { mkdtempSync, writeFileSync, rmSync } = require('fs');
+const { mkdtempSync, writeFileSync, rmSync, mkdirSync, readdirSync, readFileSync, statSync } = require('fs');
 const { join } = require('path');
 const { tmpdir } = require('os');
 
@@ -24,10 +24,15 @@ function runGcc(sourcePath, stdin = '') {
 
 // Compila e executa um código-fonte sem lançar exceção.
 // Devolve se compilou, a saída padrão, o sinal (SIGSEGV, SIGFPE...) e o código de saída.
-function rodaGccDetalhado(codigo, entrada = '') {
+// opcoes.arquivos: arquivos (nome → texto) criados na pasta onde o programa roda; a resposta
+// traz os arquivos da pasta no fim da execução, para comparar com os do IFSCee.
+function rodaGccDetalhado(codigo, entrada = '', opcoes = {}) {
     const dir = mkdtempSync(join(tmpdir(), 'ifscee-gcc-'));
     const fonte = join(dir, 'prog.c');
     const binario = join(dir, 'prog');
+    const pasta = join(dir, 'trabalho');
+    mkdirSync(pasta);
+    for (const [nome, conteudo] of Object.entries(opcoes.arquivos || {})) writeFileSync(join(pasta, nome), conteudo);
     try {
         writeFileSync(fonte, codigo);
         const compilacao = spawnSync('gcc', ['-O0', '-std=c99', '-w', fonte, '-o', binario, '-lm'], {
@@ -36,13 +41,19 @@ function rodaGccDetalhado(codigo, entrada = '') {
         if (compilacao.status !== 0) {
             return { compilou: false, stdout: '', sinal: null, codigoSaida: null, erro: compilacao.stderr };
         }
-        const execucao = spawnSync(binario, [], { input: entrada, encoding: 'utf8', timeout: 5000 });
+        const execucao = spawnSync(binario, [], { input: entrada, encoding: 'utf8', timeout: 5000, cwd: pasta });
+        const arquivos = {};
+        for (const nome of readdirSync(pasta)) {
+            if (statSync(join(pasta, nome)).isFile()) arquivos[nome] = readFileSync(join(pasta, nome), 'utf8');
+        }
         return {
             compilou: true,
             stdout: execucao.stdout,
+            stderr: execucao.stderr,
             sinal: execucao.signal,
             codigoSaida: execucao.status,
-            erro: execucao.signal ? `sinal ${execucao.signal}` : null
+            erro: execucao.signal ? `sinal ${execucao.signal}` : null,
+            arquivos
         };
     } finally {
         rmSync(dir, { recursive: true, force: true });

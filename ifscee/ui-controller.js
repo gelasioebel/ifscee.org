@@ -12,6 +12,10 @@ const editorCaixa = document.getElementById('editor');
 const editorLinhas = document.getElementById('editor-linhas');
 const editorRealce = document.getElementById('editor-realce');
 const statusEditor = document.getElementById('status-editor');
+const abaSaida = document.getElementById('aba-saida');
+const abaArquivos = document.getElementById('aba-arquivos');
+const painelArquivosPrograma = document.getElementById('arquivos-programa');
+const contadorArquivos = document.getElementById('contador-arquivos');
 const executionView = document.getElementById('code-execution-view');
 const memoryVisualizer = document.getElementById('memory-visualizer');
 const watchPanel = document.getElementById('watch-panel');
@@ -340,10 +344,12 @@ btnPrepare.addEventListener('click', () => {
 
         const lexer = new IFSCeeLexer(processedCode);
         parsedAST = new IFSCeeParser(lexer.tokenize()).parse();
-        const interpretador = new IFSCeeInterpreter(parsedAST, { interativo: true });
+        // O programa encontra, para o fopen, os arquivos salvos no painel Arquivos
+        const interpretador = new IFSCeeInterpreter(parsedAST, { interativo: true, arquivos: window.IFSCeeArquivosSalvos || new Map() });
         const avisosIniciais = [...preprocessor.avisos, ...lexer.avisos].sort((a, b) => a.linha - b.linha);
         executionEngine = comAvisosIniciais(avisosIniciais, interpretador.interpret());
-        visaoMemoria = new VisaoMemoria(interpretador.memory.diario);
+        visaoMemoria = new VisaoMemoria(interpretador.memory.diario, interpretador.memory.arquivosIniciais);
+        renderArquivosDoPrograma(visaoMemoria);
         ultimaPosicaoDesenhada = -1;
 
         enterExecutionMode(sourceCode); toggleButtons(true);
@@ -571,6 +577,7 @@ function applyState(state) {
         ultimaPosicaoDesenhada = state.pos;
         renderMemory(visaoMemoria);
         updateWatchPanel(visaoMemoria);
+        renderArquivosDoPrograma(visaoMemoria);
     }
 
     if (state.type === 'ERROR' || state.type === 'PROGRAM_END') {
@@ -734,7 +741,7 @@ function destinoDoPonteiro(mem, endereco) {
         const tamanho = meta.tamanhoTotal || meta.byteSize || 1;
         if (endereco < inicio || endereco >= inicio + tamanho) continue;
         const deslocamento = endereco - inicio;
-        if (!meta.active) return `${meta.name} (liberado)`;
+        if (!meta.active) return `${meta.name} (${meta.isFile ? 'fechado' : 'liberado'})`;
         if (deslocamento === 0) return meta.name;
         if (meta.isArray && meta.byteSize && deslocamento % meta.byteSize === 0) return `${meta.name}[${deslocamento / meta.byteSize}]`;
         return `${meta.name} + ${deslocamento}`;
@@ -801,6 +808,18 @@ function renderMemory(memoria) {
         });
 
         const regionBadge = `<span class="region-badge bg-${meta.region.toLowerCase()}">${meta.region}</span>`;
+
+        if (meta.isFile) {
+            // FILE do fopen: mostra o arquivo, o modo e onde está a leitura, não os bytes internos
+            const a = meta.arquivo;
+            const posicao = Number(memoria.read(startAddress)) || 0;
+            const fim = Number(memoria.read(startAddress + 8)) ? ' · fim do arquivo (EOF)' : '';
+            const erro = Number(memoria.read(startAddress + 12)) ? ' · erro' : '';
+            itemDiv.classList.add('memory-item--arquivo');
+            itemDiv.innerHTML = `<strong>FILE</strong> para <span class="memoria-string">"${escapaHtml(a.nome)}"</span> ${regionBadge} <div class="memoria-detalhe">modo "${escapaHtml(a.modo)}" · posição ${posicao}${fim}${erro} | Addr: ${startAddress}</div>`;
+            memoryVisualizer.appendChild(itemDiv);
+            continue;
+        }
 
         if (meta.isStruct) {
             let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge}`;
@@ -878,7 +897,10 @@ function renderMemory(memoria) {
             const val = mem.read(startAddress);
             const display = val === null ? '<span class="uninitialized-memory">Não inic.</span>' : exibeValorMemoria(val, meta.type);
             const destino = ehTipoPonteiro(meta.type) && val !== null ? destinoDoPonteiro(mem, val) : null;
-            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(meta.type)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
+            // FILE é um typedef opaco (void): para um ponteiro que aponta para um FILE, mostra FILE *
+            const alvo = val ? memoria.allocations.get(val) : null;
+            const tipo = alvo && alvo.isFile && meta.type === 'void *' ? 'FILE *' : meta.type;
+            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(tipo)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
         }
         if (podeObservar) {
             const observada = watchedVariables.has(startAddress);
@@ -893,6 +915,153 @@ function renderMemory(memoria) {
             itemDiv.appendChild(botao);
         }
         memoryVisualizer.appendChild(itemDiv);
+    }
+}
+
+// ═══════════════════════════════════════════════════════════════════════
+// Arquivos do programa: o que ele abriu, com o conteúdo e a posição de cada FILE
+// ═══════════════════════════════════════════════════════════════════════
+
+const LIMITE_BYTES_EXIBIDOS = 8000;
+const decodificadorDeArquivo = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
+const textoDosBytes = (bytes) => (decodificadorDeArquivo ? decodificadorDeArquivo.decode(Uint8Array.from(bytes)) : String.fromCharCode(...bytes));
+
+function mostraAba(qual) {
+    const arquivos = qual === 'arquivos';
+    abaSaida.classList.toggle('aba--ativa', !arquivos);
+    abaArquivos.classList.toggle('aba--ativa', arquivos);
+    abaSaida.setAttribute('aria-selected', String(!arquivos));
+    abaArquivos.setAttribute('aria-selected', String(arquivos));
+    abaSaida.tabIndex = arquivos ? -1 : 0;
+    abaArquivos.tabIndex = arquivos ? 0 : -1;
+    outputPanel.hidden = arquivos;
+    painelArquivosPrograma.hidden = !arquivos;
+    if (arquivos && visaoMemoria) renderArquivosDoPrograma(visaoMemoria);
+}
+
+if (abaSaida && abaArquivos) {
+    abaSaida.addEventListener('click', () => mostraAba('saida'));
+    abaArquivos.addEventListener('click', () => mostraAba('arquivos'));
+    // Setas trocam de aba, como pede o padrão de abas acessíveis
+    [abaSaida, abaArquivos].forEach((aba) => aba.addEventListener('keydown', (event) => {
+        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
+        event.preventDefault();
+        const outra = aba === abaSaida ? abaArquivos : abaSaida;
+        outra.focus();
+        mostraAba(outra === abaArquivos ? 'arquivos' : 'saida');
+    }));
+}
+
+// Conteúdo com uma marca em cada posição de leitura e escrita
+function conteudoComCursores(bytes, cursores) {
+    const pre = document.createElement('pre');
+    pre.className = 'arquivo-conteudo';
+    if (bytes.length === 0) {
+        const vazio = document.createElement('span');
+        vazio.className = 'arquivo-conteudo__vazio';
+        vazio.textContent = '(arquivo vazio)';
+        pre.appendChild(vazio);
+    }
+    const limite = Math.min(bytes.length, LIMITE_BYTES_EXIBIDOS);
+    const marcas = cursores.filter((c) => c.posicao <= limite).sort((a, b) => a.posicao - b.posicao);
+    let inicio = 0;
+    const poeMarca = (cursor) => {
+        const marca = document.createElement('span');
+        marca.className = 'arquivo-cursor';
+        marca.title = `${cursor.rotulo}: posição ${cursor.posicao}`;
+        const rotulo = document.createElement('span');
+        rotulo.className = 'arquivo-cursor__rotulo';
+        rotulo.textContent = cursor.rotulo;
+        marca.appendChild(rotulo);
+        pre.appendChild(marca);
+    };
+    for (const cursor of marcas) {
+        if (cursor.posicao > inicio) pre.appendChild(document.createTextNode(textoDosBytes(bytes.slice(inicio, cursor.posicao))));
+        inicio = Math.max(inicio, cursor.posicao);
+        poeMarca(cursor);
+    }
+    if (limite > inicio) pre.appendChild(document.createTextNode(textoDosBytes(bytes.slice(inicio, limite))));
+    if (bytes.length > limite) pre.appendChild(document.createTextNode(`\n… mais ${bytes.length - limite} bytes`));
+    return pre;
+}
+
+function renderArquivosDoPrograma(visao) {
+    if (!painelArquivosPrograma || !visao || !visao.toques) return;
+    const nomes = [...visao.toques.keys()].sort((a, b) => a.localeCompare(b));
+    contadorArquivos.hidden = nomes.length === 0;
+    contadorArquivos.textContent = String(nomes.length);
+    abaArquivos.setAttribute('aria-label', nomes.length ? `Arquivos do Programa (${nomes.length})` : 'Arquivos do Programa');
+    if (painelArquivosPrograma.hidden) return; // só desenha com a aba visível
+
+    painelArquivosPrograma.replaceChildren();
+    if (nomes.length === 0) {
+        const vazio = document.createElement('p');
+        vazio.className = 'empty-msg';
+        vazio.textContent = 'O programa ainda não usou nenhum arquivo. Ele pode ler com fopen("nome", "r") os arquivos salvos no painel Arquivos.';
+        painelArquivosPrograma.appendChild(vazio);
+        return;
+    }
+    // FILEs abertos agora, por arquivo
+    const abertos = new Map();
+    for (const [endereco, meta] of visao.allocations) {
+        if (!meta.isFile || !meta.active) continue;
+        const lista = abertos.get(meta.arquivo.nome) || [];
+        lista.push({ endereco, meta, posicao: Number(visao.read(endereco)) || 0 });
+        abertos.set(meta.arquivo.nome, lista);
+    }
+    for (const nome of nomes) {
+        const bytes = visao.arquivos.get(nome);
+        const handles = abertos.get(nome) || [];
+        const cartao = document.createElement('article');
+        cartao.className = 'arquivo-cartao';
+        cartao.setAttribute('aria-label', `Arquivo ${nome}`);
+        const topo = document.createElement('div');
+        topo.className = 'arquivo-cartao__topo';
+        const titulo = document.createElement('span');
+        titulo.className = 'arquivo-cartao__nome';
+        titulo.textContent = `📄 ${nome}`;
+        const info = document.createElement('span');
+        info.className = 'arquivo-cartao__info';
+        const estado = document.createElement('span');
+        estado.className = 'arquivo-cartao__estado';
+        if (!bytes) {
+            estado.classList.add('arquivo-cartao__estado--apagado');
+            estado.textContent = 'apagado';
+        } else {
+            info.textContent = `${bytes.length} bytes`;
+            estado.textContent = handles.length
+                ? handles.map((h) => `aberto com "${h.meta.arquivo.modo}" (FILE em ${h.endereco}), posição ${h.posicao}`).join(' · ')
+                : 'fechado';
+        }
+        topo.append(titulo, info, estado);
+        if (bytes) {
+            const acoes = document.createElement('div');
+            acoes.className = 'arquivo-cartao__acoes';
+            const salvar = document.createElement('button');
+            salvar.type = 'button';
+            salvar.className = 'btn btn--ghost btn--xs';
+            salvar.textContent = '💾 Salvar';
+            salvar.title = 'Salvar este conteúdo no painel Arquivos';
+            salvar.setAttribute('aria-label', `Salvar ${nome} no painel Arquivos`);
+            salvar.addEventListener('click', () => {
+                if (window.IFSCeeArquivos) window.IFSCeeArquivos.salvaDoPrograma(nome, textoDosBytes(bytes));
+            });
+            const baixar = document.createElement('button');
+            baixar.type = 'button';
+            baixar.className = 'btn btn--ghost btn--xs';
+            baixar.textContent = '⬇';
+            baixar.title = 'Baixar este arquivo';
+            baixar.setAttribute('aria-label', `Baixar ${nome}`);
+            baixar.addEventListener('click', () => baixaArquivo(nome, textoDosBytes(bytes)));
+            acoes.append(salvar, baixar);
+            topo.appendChild(acoes);
+        }
+        cartao.appendChild(topo);
+        if (bytes) {
+            const cursores = handles.map((h, k) => ({ posicao: h.posicao, rotulo: handles.length > 1 ? `FILE ${k + 1}` : 'FILE' }));
+            cartao.appendChild(conteudoComCursores(bytes, cursores));
+        }
+        painelArquivosPrograma.appendChild(cartao);
     }
 }
 
@@ -1616,6 +1785,102 @@ int main() {
     printf("Octal 0377: %d\\n", octal);
     printf("Hex 0xFF: %d\\n", hex);
     printf("Binary 0b11111111: %d\\n", binary);
+    return 0;
+}`,
+    'arquivo-1': `#include <stdio.h>
+
+int main() {
+    // "w" cria o arquivo (ou apaga o que havia nele)
+    FILE *f = fopen("notas.txt", "w");
+    if (f == NULL) {
+        printf("Não consegui criar o arquivo\\n");
+        return 1;
+    }
+    fprintf(f, "Ana 8.5\\n");
+    fprintf(f, "Bruno 7.0\\n");
+    fprintf(f, "Carla 9.25\\n");
+    fclose(f);
+
+    // "r" lê do começo; veja a aba Arquivos do Programa
+    f = fopen("notas.txt", "r");
+    if (f == NULL) {
+        printf("Não consegui abrir o arquivo\\n");
+        return 1;
+    }
+    char nome[20];
+    float nota;
+    float soma = 0;
+    int n = 0;
+    // fscanf devolve quantos valores leu: 2 enquanto houver linhas
+    while (fscanf(f, "%19s %f", nome, &nota) == 2) {
+        printf("%s tirou %.2f\\n", nome, nota);
+        soma += nota;
+        n++;
+    }
+    fclose(f);
+
+    printf("Média: %.2f\\n", soma / n);
+    return 0;
+}`,
+    'arquivo-2': `#include <stdio.h>
+
+// Antes de executar, salve no painel Arquivos um arquivo
+// chamado numeros.txt com alguns números, por exemplo:
+// 10 20
+// 30
+int main() {
+    FILE *f = fopen("numeros.txt", "r");
+    if (f == NULL) {
+        printf("Não achei numeros.txt.\\n");
+        printf("Crie o arquivo no painel Arquivos e execute de novo.\\n");
+        return 1;
+    }
+
+    int x;
+    int soma = 0;
+    int quantos = 0;
+    while (fscanf(f, "%d", &x) == 1) {
+        soma += x;
+        quantos++;
+    }
+    fclose(f);
+
+    printf("Li %d números; a soma é %d\\n", quantos, soma);
+    return 0;
+}`,
+    'arquivo-3': `#include <stdio.h>
+#include <string.h>
+
+int main() {
+    // "a" acrescenta no fim; o arquivo é criado se não existir
+    FILE *f = fopen("diario.txt", "a");
+    if (f == NULL) return 1;
+    fputs("Hoje aprendi arquivos em C\\n", f);
+    fputs("fgets lê uma linha por vez\\n", f);
+    printf("O arquivo tem %ld bytes\\n", ftell(f));
+    fclose(f);
+
+    f = fopen("diario.txt", "r");
+    if (f == NULL) return 1;
+
+    // fgets guarda a linha com o \\n do fim
+    char linha[100];
+    int numero = 0;
+    while (fgets(linha, sizeof linha, f) != NULL) {
+        numero++;
+        printf("%d: %s", numero, linha);
+    }
+
+    // rewind volta ao começo; fgetc lê um caractere por vez
+    rewind(f);
+    int c;
+    int espacos = 0;
+    while ((c = fgetc(f)) != EOF) {
+        if (c == ' ') espacos++;
+    }
+    printf("Espaços: %d\\n", espacos);
+
+    fclose(f);
     return 0;
 }`,
 };
