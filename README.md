@@ -53,8 +53,8 @@ Não há etapa de build: o IFSCee é HTML, CSS e JavaScript puros.
 
 ## Desenvolvimento
 
-Requisitos: Node.js 20 ou mais novo e o `gcc` (os testes comparam a saída do IFSCee com a do
-programa compilado).
+Requisitos: Node.js 22.22 ou 24.15 em diante (o CI usa o 24) e o `gcc` (os testes comparam a
+saída do IFSCee com a do programa compilado).
 
 ```sh
 npm ci      # instala vitest e jsdom
