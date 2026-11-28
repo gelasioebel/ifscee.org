@@ -1285,6 +1285,8 @@ examplesDropdown.addEventListener('change', (event) => {
     if (selectedExample && examples[selectedExample]) {
         codeEditor.value = examples[selectedExample];
         examplesDropdown.value = '';
+        // Avisa o painel de arquivos: um exemplo recém-carregado não é alteração do aluno
+        codeEditor.dispatchEvent(new CustomEvent('ifscee:conteudo-carregado'));
     }
 });
 

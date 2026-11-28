@@ -74,8 +74,10 @@
     if (!editor || !storage || !list) return;
 
     let activeName = null;
-    // Conteúdo do arquivo aberto ou salvo por último ('' quando é um rascunho novo)
-    let conteudoSalvo = '';
+    // Conteúdo de referência: o do arquivo aberto ou salvo por último, o exemplo
+    // carregado ou o código inicial da página. Diferente disso = alteração não salva.
+    let conteudoSalvo = editor.value;
+    editor.addEventListener('ifscee:conteudo-carregado', () => { conteudoSalvo = editor.value; });
 
     const temAlteracoes = () => editor.value !== conteudoSalvo && editor.value.trim() !== '';
 
