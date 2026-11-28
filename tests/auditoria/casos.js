@@ -4,8 +4,10 @@
 //   'gcc'   a saída do IFSCee deve ser igual à do gcc (-std=c99 -O0), sem erro;
 //   'erro'  o IFSCee deve acusar erro: o gcc recusa o programa, o programa aborta
 //           (SIGSEGV, SIGFPE, SIGABRT) ou o erro é de memória que o IFSCee deveria detectar;
-//   'aviso' comportamento indefinido em C: o IFSCee deveria avisar (teste pendente).
+//   'aviso' comportamento indefinido em C: o programa roda, mas o IFSCee precisa
+//           emitir pelo menos um aviso (pré-processador, léxico ou execução).
 // erroContem: trecho que a mensagem de erro deve conter.
+// avisoContem: trecho que algum dos avisos deve conter.
 // falhaConhecida: true enquanto o achado continuar aberto. O teste usa test.fails;
 //   quando a correção entrar, ele passa a falhar de propósito: troque o campo para false.
 // achado: ID no relatório da auditoria (PAR-01, INT-02...); "controle" = caso que já funcionava.
@@ -692,7 +694,7 @@ int main() { printf("%g %g\\n", 1e10, 0.0001); return 0; }`
         desc: 'printf arredondamento empate %.0f %.2f',
         achado: 'OUT-08',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { printf("%.0f %.2f\\n", 2.5, 0.125); return 0; }`
     },
@@ -812,7 +814,7 @@ int main() {
         desc: '#if 0 ... #endif',
         achado: 'PRE-04',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 int main() {
 #if 0
@@ -835,7 +837,7 @@ int main() { int v[TAM]; v[0] = 1; printf("%d\\n", v[0]); return 0; }`
         desc: 'macro com argumento contendo parênteses',
         achado: 'PRE-06',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 #define QUAD(x) ((x)*(x))
 int dois() { return 2; }
@@ -846,7 +848,7 @@ int main() { printf("%d\\n", QUAD(dois())); return 0; }`
         desc: 'substituição de parâmetros em cadeia',
         achado: 'PRE-07',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 #define SOMA(a, b) ((a) + (b))
 int main() { int b = 10; printf("%d\\n", SOMA(b, 1)); return 0; }`
@@ -868,7 +870,7 @@ int main() { printf("%d\\n", X); return 0; }`
         desc: 'macro multilinha com \\',
         achado: 'PRE-08',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 #define MAIOR(a, b) \\
   ((a) > (b) ? (a) : (b))
@@ -879,7 +881,7 @@ int main() { printf("%d\\n", MAIOR(3, 4)); return 0; }`
         desc: 'macros definidas em ordem inversa',
         achado: 'PRE-09',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 #define B 5
 #define A B
@@ -891,7 +893,7 @@ int main() { printf("%d\\n", A); return 0; }`
         achado: 'LEX-01',
         espera: 'erro',
         erroContem: 'Linha 3',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 int main() {
   printf("abc);
@@ -932,7 +934,7 @@ int main() { printf("%s", "linha1\\nlinha2\\n"); return 0; }`
         desc: 'literal largo L"x"',
         achado: 'LEX-02',
         espera: 'gcc',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 #include <wchar.h>
 int main() { int n = sizeof(L"ab"); printf("%d\\n", n > 0); return 0; }`
@@ -942,7 +944,7 @@ int main() { int n = sizeof(L"ab"); printf("%d\\n", n > 0); return 0; }`
         desc: 'literal 08 (octal inválido)',
         achado: 'LEX-03',
         espera: 'erro',
-        falhaConhecida: true,
+        falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { int x = 08; printf("%d\\n", x); return 0; }`
     },
@@ -951,6 +953,7 @@ int main() { int x = 08; printf("%d\\n", x); return 0; }`
         desc: 'printf com argumento faltando',
         achado: 'OUT-07',
         espera: 'aviso',
+        avisoContem: "o formato pede 1 valor(es), mas a chamada passa 0",
         falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { printf("%d\\n"); return 0; }`
@@ -960,6 +963,7 @@ int main() { printf("%d\\n"); return 0; }`
         desc: 'printf %d recebendo double',
         achado: 'OUT-07',
         espera: 'aviso',
+        avisoContem: "%d espera um inteiro, mas o 1º valor é double",
         falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { double x = 3.7; printf("%d\\n", x); return 0; }`
@@ -969,6 +973,7 @@ int main() { double x = 3.7; printf("%d\\n", x); return 0; }`
         desc: 'printf %f recebendo int',
         achado: 'OUT-07',
         espera: 'aviso',
+        avisoContem: "%f espera double, mas o 1º valor é int",
         falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { int x = 5; printf("%f\\n", x); return 0; }`
@@ -978,6 +983,7 @@ int main() { int x = 5; printf("%f\\n", x); return 0; }`
         desc: 'leitura de variável não inicializada',
         achado: 'INT-17',
         espera: 'aviso',
+        avisoContem: "'x' foi lida antes de receber um valor",
         falhaConhecida: false,
         code: `#include <stdio.h>
 int main() { int x; printf("%d\\n", x + 1); return 0; }`
@@ -1036,6 +1042,7 @@ int main() { int *p = f(); printf("%d\\n", *p); return 0; }`
         desc: 'função sem return usada como valor',
         achado: 'aviso de retorno ausente',
         espera: 'aviso',
+        avisoContem: "terminou sem return",
         falhaConhecida: false,
         code: `#include <stdio.h>
 int f(int x) { if (x > 0) return 1; }

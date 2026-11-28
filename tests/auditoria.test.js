@@ -12,10 +12,6 @@ const { rodaGccDetalhado } = require('./helpers/run-gcc.js');
 describe('auditoria: programas de aluno comparados com o gcc', () => {
     for (const caso of casos) {
         const nome = `${caso.id} — ${caso.desc} [${caso.achado}]`;
-        if (caso.espera === 'aviso') {
-            test.todo(`${nome} (comportamento indefinido: o IFSCee deveria avisar)`);
-            continue;
-        }
         const executa = caso.falhaConhecida ? test.fails : test;
         executa(nome, () => verificaCaso(caso));
     }
@@ -24,6 +20,13 @@ describe('auditoria: programas de aluno comparados com o gcc', () => {
 function verificaCaso(caso) {
     const entrada = caso.entrada || '';
     const ifscee = runC(caso.code, entrada);
+
+    if (caso.espera === 'aviso') {
+        expect(ifscee.erro, 'o programa deveria rodar até o fim').toBeNull();
+        expect(ifscee.avisos.length, 'o IFSCee deveria avisar').toBeGreaterThan(0);
+        if (caso.avisoContem) expect(ifscee.avisos.join('\n')).toContain(caso.avisoContem);
+        return;
+    }
 
     if (caso.espera === 'erro') {
         expect(ifscee.erro, 'o IFSCee deveria acusar erro').toBeTruthy();

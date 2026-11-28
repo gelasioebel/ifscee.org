@@ -103,7 +103,8 @@ btnPrepare.addEventListener('click', () => {
         const lexer = new IFSCeeLexer(processedCode);
         parsedAST = new IFSCeeParser(lexer.tokenize()).parse();
         const interpretador = new IFSCeeInterpreter(parsedAST, { interativo: true });
-        executionEngine = interpretador.interpret();
+        const avisosIniciais = [...preprocessor.avisos, ...lexer.avisos].sort((a, b) => a.linha - b.linha);
+        executionEngine = comAvisosIniciais(avisosIniciais, interpretador.interpret());
         visaoMemoria = new VisaoMemoria(interpretador.memory.diario);
         ultimaPosicaoDesenhada = -1;
 
@@ -119,6 +120,17 @@ btnPrepare.addEventListener('click', () => {
         outputPanel.append(aviso);
     }
 });
+
+// Avisos do pré-processador e do léxico entram como os primeiros eventos da execução
+function* comAvisosIniciais(avisos, motor) {
+    for (const a of avisos) yield { type: 'AVISO', mensagem: `[Linha ${a.linha}] ${a.mensagem}`, pos: 0 };
+    let resposta;
+    for (;;) {
+        const r = resposta === undefined ? motor.next() : motor.next(resposta);
+        if (r.done) return r.value;
+        resposta = yield r.value;
+    }
+}
 
 // ═══════════════════════════════════════════════════════════════════════
 // Avanço da execução
@@ -480,15 +492,28 @@ function resumoStruct(mem, endereco, nomeStruct, profundidade = 0) {
     return `{${partes.join(', ')}}`;
 }
 
-function renderMemory(mem) {
-    memoryVisualizer.innerHTML = '';
-    if (!mem || mem.allocations.size === 0) return;
+// Bloco do calloc: as posições que ainda não foram escritas valem 0
+function leitorDoBloco(memoria, inicio, meta) {
+    if (meta.region !== 'HEAP' || !meta.zerado) return memoria;
+    const fim = inicio + (meta.tamanhoBloco || 0);
+    const leitor = Object.create(memoria);
+    leitor.read = (e) => {
+        const v = memoria.read(e);
+        return v === null && e >= inicio && e < fim ? 0 : v;
+    };
+    return leitor;
+}
 
-    const alocacoes = [...mem.allocations.entries()]
+function renderMemory(memoria) {
+    memoryVisualizer.innerHTML = '';
+    if (!memoria || memoria.allocations.size === 0) return;
+
+    const alocacoes = [...memoria.allocations.entries()]
         .filter(([, meta]) => meta.active)
         .sort((a, b) => (ORDEM_REGIOES[a[1].region] - ORDEM_REGIOES[b[1].region]) || (a[0] - b[0]));
 
     for (const [startAddress, meta] of alocacoes) {
+        const mem = leitorDoBloco(memoria, startAddress, meta);
         const itemDiv = document.createElement('div');
         itemDiv.className = 'memory-item';
         itemDiv.style.cursor = 'pointer';
@@ -496,7 +521,7 @@ function renderMemory(mem) {
 
         itemDiv.addEventListener('contextmenu', (e) => {
             e.preventDefault();
-            if (meta.name && !meta.name.startsWith('"') && !meta.name.startsWith('malloc') && !meta.name.startsWith('(')) {
+            if (meta.name && meta.region !== 'HEAP' && meta.region !== 'RODATA' && !meta.name.startsWith('"') && !meta.name.startsWith('(')) {
                 watchedVariables.add(meta.name);
                 updateWatchPanel(mem);
             }
