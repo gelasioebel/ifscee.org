@@ -293,6 +293,7 @@ body {
 .bg-stack { background: var(--success); }
 .bg-heap { background: var(--warn); }
 .bg-rodata { background: var(--purple); }
+.bg-global { background: var(--info); }
 .array-container {
     display: flex; flex-wrap: nowrap; overflow-x: auto;
     margin-top: 5px;
@@ -324,7 +325,40 @@ body {
     background: rgba(106, 27, 154, 0.15);
     padding: 2px 4px; border-radius: 2px;
 }
-.struct-fields-container { margin-top: 6px; padding-left: 10px; border-left: 2px dashed var(--border); }
+.struct-fields-container {
+    margin-top: 8px;
+    border: 2px solid var(--purple);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+}
+.struct-fields-titulo {
+    background: var(--border-soft);
+    color: var(--purple);
+    padding: 4px 8px;
+    font-size: 0.8em;
+    font-weight: bold;
+    border-bottom: 1px solid var(--border);
+}
+.struct-campo { padding: 6px 8px; border-bottom: 1px solid var(--border-soft); }
+.struct-campo:last-child { border-bottom: none; }
+.struct-campo--linha { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+.struct-campo-nome { color: var(--info); font-weight: bold; }
+.struct-campo-valor { font-weight: bold; color: var(--success); text-align: right; }
+.memory-item--struct { border-left-color: var(--purple); }
+.memoria-tipo-struct { color: var(--purple); font-size: 0.85em; font-weight: bold; }
+.memoria-detalhe { color: var(--text-muted); font-size: 0.8em; margin-top: 4px; }
+.memoria-string { color: var(--success); margin-top: 4px; white-space: pre-wrap; word-break: break-all; }
+.memoria-destino { color: var(--purple); font-size: 0.85em; }
+.array-2d {
+    display: grid; gap: 2px; margin-top: 5px; width: max-content; max-width: 100%; overflow-x: auto;
+    background: var(--border); border: 1px solid var(--border); padding: 2px; border-radius: var(--radius-sm);
+}
+.array-2d-celula { background: var(--bg-elevated); padding: 8px; text-align: center; min-width: 45px; }
+.array-2d-indice { display: block; font-size: 0.7em; color: var(--text-muted); }
+.array-structs { margin-top: 5px; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+.array-struct-item { padding: 4px 8px; border-bottom: 1px solid var(--border-soft); }
+.array-struct-item:last-child { border-bottom: none; }
+.array-struct-item .array-index { display: inline-block; margin: 0 6px 0 0; }
 
 /* ============ WATCH ============ */
 .watch-container { padding: 4px; }
@@ -358,6 +392,26 @@ body {
 .saida-erro { color: #ff5252; }
 .saida-fim { color: #4caf50; font-weight: 600; }
 .saida-aviso { color: #ffaa00; }
+.saida-stderr { color: #ff8a80; }
+.saida-eco { color: #80d8ff; }
+.terminal-output:empty::before { content: attr(data-vazio); opacity: 0.6; font-style: italic; }
+
+/* ============ ENTRADA DO PROGRAMA ============ */
+.entrada-programa {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+    margin-top: 6px; padding: 6px 8px;
+    border: 1px solid var(--accent); border-radius: var(--radius-sm);
+    background: var(--accent-light);
+}
+.entrada-programa[hidden] { display: none; }
+.entrada-programa__rotulo { font-size: 0.85em; font-weight: 600; color: var(--text-primary); }
+.entrada-programa__campo {
+    flex: 1 1 180px; min-width: 120px;
+    padding: 6px 8px;
+    font-family: var(--font-code); font-size: 13px;
+    border: 1px solid var(--border); border-radius: var(--radius-sm);
+    background: var(--bg-panel); color: var(--text-primary);
+}
 
 /* ============ EMPTY ============ */
 .empty-msg { color: var(--text-muted); font-style: italic; }

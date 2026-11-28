@@ -147,7 +147,13 @@ int main() {
             <header class="panel__head">
                 <h2 class="panel__title">Saída do Programa</h2>
             </header>
-            <div id="output-panel" class="panel__body terminal-output"></div>
+            <div id="output-panel" class="panel__body terminal-output" aria-live="polite"></div>
+            <form id="entrada-programa" class="entrada-programa" hidden onsubmit="return false;">
+                <label for="campo-entrada" class="entrada-programa__rotulo">O programa espera entrada:</label>
+                <input id="campo-entrada" class="entrada-programa__campo" type="text" autocomplete="off" spellcheck="false" placeholder="Digite e tecle Enter">
+                <button id="btn-enviar-entrada" type="button" class="btn btn--primary">Enviar</button>
+                <button id="btn-eof" type="button" class="btn" title="Fim da entrada (Ctrl+D)">EOF</button>
+            </form>
         </section>
     </section>
 </main>
