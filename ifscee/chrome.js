@@ -74,6 +74,17 @@
     if (!editor || !storage || !list) return;
 
     let activeName = null;
+    // Conteúdo do arquivo aberto ou salvo por último ('' quando é um rascunho novo)
+    let conteudoSalvo = '';
+
+    const temAlteracoes = () => editor.value !== conteudoSalvo && editor.value.trim() !== '';
+
+    // Pede confirmação antes de trocar o conteúdo do editor quando há código não salvo
+    function confirmaDescarte(acao) {
+        if (!temAlteracoes()) return true;
+        return confirm('O código do editor não foi salvo e será descartado ao ' + acao + '.\n\n' +
+            'Para guardá-lo, cancele e use "Salvar como". Descartar mesmo assim?');
+    }
 
     async function refresh() {
         try {
@@ -127,17 +138,18 @@
             if (!confirm('Apagar "' + name + '"?')) return;
             try {
                 await storage.deleteFile(name);
-                if (activeName === name) activeName = null;
+                if (activeName === name) { activeName = null; conteudoSalvo = ''; }
                 refresh();
             } catch (err) { console.warn('deleteFile failed', err); }
             return;
         }
 
+        if (!confirmaDescarte('abrir "' + name + '"')) return;
         try {
             const f = await storage.loadFile(name);
             if (f && typeof f.code === 'string') {
-                storage.setDraft(editor.value).catch(() => {});
                 editor.value = f.code;
+                conteudoSalvo = f.code;
                 storage.setDraft(f.code).catch(() => {});
                 activeName = name;
                 list.querySelectorAll('.file-item--active').forEach((el) => el.classList.remove('file-item--active'));
@@ -150,7 +162,9 @@
         btnNew.disabled = false;
         btnNew.title = 'Novo arquivo';
         btnNew.addEventListener('click', () => {
+            if (!confirmaDescarte('criar um arquivo novo')) return;
             editor.value = '';
+            conteudoSalvo = '';
             storage.setDraft('').catch(() => {});
             activeName = null;
             list.querySelectorAll('.file-item--active').forEach((el) => el.classList.remove('file-item--active'));
@@ -172,6 +186,7 @@
                 }
                 await storage.saveFile(name, editor.value);
                 activeName = name;
+                conteudoSalvo = editor.value;
                 refresh();
             } catch (err) {
                 console.warn('saveFile failed', err);
