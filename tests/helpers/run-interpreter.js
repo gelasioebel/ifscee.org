@@ -8,7 +8,9 @@ const { IFSCeeInterpreter } = require('../../ifscee/interpreter.js');
 // pré-processamento, léxico, parser ou execução), ou null quando não houve erro,
 // e os avisos (pré-processador, léxico e execução), como textos.
 // 'entrada' é o conteúdo da entrada padrão; quando acaba, scanf e getchar recebem EOF.
-function runC(source, entrada = '') {
+// opcoes.arquivos: arquivos que o programa encontra (nome → texto), como os do painel Arquivos.
+// Devolve também os arquivos no fim da execução (nome → texto).
+function runC(source, entrada = '', opcoes = {}) {
     let ast;
     const avisos = [];
     try {
@@ -20,10 +22,11 @@ function runC(source, entrada = '') {
         for (const a of lexer.avisos) avisos.push(`[Linha ${a.linha}] ${a.mensagem}`);
         ast = new IFSCeeParser(tokens).parse();
     } catch (e) {
-        return { stdout: '', stderr: '', exitCode: null, erro: e.message, avisos };
+        return { stdout: '', stderr: '', exitCode: null, erro: e.message, avisos, arquivos: { ...(opcoes.arquivos || {}) } };
     }
 
-    const gen = new IFSCeeInterpreter(ast, { entrada }).interpret();
+    const interpretador = new IFSCeeInterpreter(ast, { entrada, arquivos: opcoes.arquivos });
+    const gen = interpretador.interpret();
     let stdout = '';
     let stderr = '';
     let exitCode = 0;
@@ -48,7 +51,9 @@ function runC(source, entrada = '') {
         if (!/^__EXIT_/.test(e.message)) erro = e.message;
     }
 
-    return { stdout, stderr, exitCode, erro, avisos };
+    const arquivos = {};
+    for (const [nome, bytes] of interpretador.memory.arquivos) arquivos[nome] = new TextDecoder().decode(Uint8Array.from(bytes));
+    return { stdout, stderr, exitCode, erro, avisos, arquivos };
 }
 
 module.exports = { runC };

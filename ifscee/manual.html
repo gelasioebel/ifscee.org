@@ -788,7 +788,7 @@
                 </div>
                 <div class="quick-card">
                     <span class="ic">📚</span>
-                    <h4>25 exemplos prontos</h4>
+                    <h4>28 exemplos prontos</h4>
                     <p>Exemplos cobrindo do <code>printf</code> básico a operadores bitwise e <code>typedef</code>.</p>
                 </div>
             </div>
@@ -943,6 +943,11 @@
             <h3>Carregando, renomeando e apagando</h3>
             <p>Clique no nome de um arquivo para abri-lo; se houver código não salvo no editor, o IFSCee pergunta antes. A lixeira <span class="kbd">🗑️</span> aparece ao passar o mouse, ao navegar com Tab e sempre em telas de toque; ela pede confirmação. Para renomear, abra o arquivo, use <span class="kbd">Salvar como…</span> com o nome novo e apague o antigo.</p>
 
+            <h3 id="arquivos-do-programa">Arquivos que o programa lê e grava</h3>
+            <p>Os arquivos do painel também valem para o seu programa: <code>fopen("dados.txt", "r")</code> abre o <code>dados.txt</code> salvo no painel. Para preparar a entrada de um exercício, crie um arquivo novo, escreva os dados, use <span class="kbd">Salvar como…</span> com o nome que o programa espera e volte ao programa. O IFSCee não tem pastas: use só o nome, como <code>"dados.txt"</code>.</p>
+            <p>Durante a execução, a aba <strong>Arquivos do Programa</strong>, ao lado da saída, mostra cada arquivo que o programa usou, com o conteúdo a cada passo e uma marca <span class="kbd">FILE</span> onde o próximo <code>fgetc</code>, <code>fscanf</code> ou <code>fprintf</code> vai ler ou gravar. Voltar um passo desfaz também o que foi gravado. O que o programa grava fica só na execução até você clicar em <span class="kbd">💾 Salvar</span> no cartão do arquivo, que o guarda no painel, ou em <span class="kbd">⬇</span>, que baixa.</p>
+            <p>Na memória, cada <code>FILE</code> aberto por <code>fopen</code> aparece no heap com o nome do arquivo, o modo e a posição. O IFSCee avisa quando o <code>fopen</code> devolve <code>NULL</code> (arquivo que não existe no painel), dá erro se o programa usar esse <code>NULL</code> sem testar ou usar um arquivo depois do <code>fclose</code>, e avisa se algum arquivo ficar aberto no fim. Diferente do C de verdade, o IFSCee grava na hora, sem buffer.</p>
+
             <p>O código do editor também é guardado sozinho como <strong>rascunho</strong> meio segundo depois de cada alteração e ao fechar a página. Ao reabrir o IFSCee, o rascunho volta para o editor.</p>
         </section>
 
@@ -972,7 +977,7 @@
                 <tbody>
                 <tr><td><span class="kbd">💾 Salvar</span></td><td>Grava no arquivo aberto (ou pede um nome). Atalho: Ctrl+S.</td></tr>
                 <tr><td><span class="kbd">Salvar como…</span></td><td>Grava o conteúdo do editor com outro nome no painel “Arquivos”.</td></tr>
-                <tr><td><span class="kbd">📚 Exemplos</span></td><td>Abre a biblioteca de 25 exemplos prontos, organizados por categoria.</td></tr>
+                <tr><td><span class="kbd">📚 Exemplos</span></td><td>Abre a biblioteca de 28 exemplos prontos, organizados por categoria.</td></tr>
                 <tr><td><span class="kbd">📥 AST</span></td><td>No modo de execução, exporta a Árvore Sintática Abstrata em <code>.json</code> para inspeção externa.</td></tr>
                 </tbody>
             </table>
@@ -1000,7 +1005,7 @@
         <section id="examples">
             <h2 class="section"><span class="pretag">Capítulo 07 — Exemplos</span>Sua biblioteca didática.</h2>
 
-            <p>Clique em <span class="kbd">📚 Exemplos</span> e o IFSCee abre um diálogo modal com <strong>25 exemplos organizados em 6 categorias</strong>. Cada exemplo é independente e foi escolhido para ilustrar um conceito específico. Se o editor tiver código não salvo, o IFSCee pergunta antes de trocar.</p>
+            <p>Clique em <span class="kbd">📚 Exemplos</span> e o IFSCee abre um diálogo modal com <strong>28 exemplos organizados em 7 categorias</strong>. Cada exemplo é independente e foi escolhido para ilustrar um conceito específico. Se o editor tiver código não salvo, o IFSCee pergunta antes de trocar.</p>
 
             <figure class="shot-wrap">
                 <div class="shot-frame">
@@ -1237,6 +1242,8 @@
                 <figcaption class="shot-caption"><span class="fig">Fig. 11.1</span><span>Saída do programa após execução completa do exemplo de structs.</span></figcaption>
                 <ul class="legend"><li><div class="pin green">1</div><div><strong>Mensagem de sistema</strong><span class="desc">“Sistema pronto. Clique em ‘Próximo’.” em itálico verde — sinaliza estado pronto.</span></div></li><li><div class="pin">2</div><div><strong>Saída do printf</strong><span class="desc">O texto impresso pelo programa, exatamente como sairia no terminal.</span></div></li><li><div class="pin">3</div><div><strong>Código de saída</strong><span class="desc">“Fim do programa (código 0)” — equivale ao exit status no Linux.</span></div></li></ul>
             </figure>
+
+            <p>Ao lado do título, a aba <strong>Arquivos do Programa</strong> mostra os arquivos que o programa abriu com <code>fopen</code>; o número na aba diz quantos são. Veja <a href="#arquivos-do-programa">Arquivos que o programa lê e grava</a>.</p>
 
             <h3>Convenções de cor no console</h3>
             <ul>
@@ -1650,7 +1657,7 @@ arr[<span class="tk-n">2</span>] = <span class="tk-n">15</span>;
             <table class="suporte-tabela">
                 <thead><tr><th>Cabeçalho</th><th>Funções</th></tr></thead>
                 <tbody>
-                <tr><td>stdio.h</td><td><code>printf</code>, <code>fprintf</code> (<code>stdout</code>/<code>stderr</code>), <code>sprintf</code>, <code>snprintf</code>, <code>puts</code>, <code>putchar</code>, <code>scanf</code>, <code>sscanf</code>, <code>getchar</code>, <code>fgets</code>, <code>perror</code>.</td></tr>
+                <tr><td>stdio.h</td><td><code>printf</code>, <code>fprintf</code>, <code>sprintf</code>, <code>snprintf</code>, <code>puts</code>, <code>putchar</code>, <code>scanf</code>, <code>sscanf</code>, <code>getchar</code>, <code>fgets</code>, <code>perror</code> e os arquivos de texto: <code>fopen</code>, <code>fclose</code>, <code>fscanf</code>, <code>fputs</code>, <code>fgetc</code>, <code>fputc</code>, <code>ungetc</code>, <code>feof</code>, <code>ferror</code>, <code>rewind</code>, <code>fseek</code>, <code>ftell</code>, <code>remove</code> e <code>rename</code>.</td></tr>
                 <tr><td>stdlib.h</td><td><code>malloc</code>, <code>calloc</code>, <code>realloc</code>, <code>free</code>, <code>atoi</code>, <code>atof</code>, <code>strtol</code>, <code>strtod</code>, <code>abs</code>, <code>rand</code>/<code>srand</code> (mesma sequência da glibc), <code>qsort</code>, <code>bsearch</code>, <code>exit</code>.</td></tr>
                 <tr><td>string.h</td><td><code>strlen</code>, <code>strcpy</code>, <code>strncpy</code>, <code>strcat</code>, <code>strncat</code>, <code>strcmp</code>, <code>strncmp</code>, <code>strchr</code>, <code>strrchr</code>, <code>strstr</code>, <code>strtok</code>, <code>strdup</code>, <code>memcpy</code>, <code>memmove</code>, <code>memset</code>, <code>memcmp</code>.</td></tr>
                 <tr><td>math.h</td><td><code>sqrt</code>, <code>pow</code>, <code>sin</code>, <code>cos</code>, <code>tan</code>, <code>atan2</code>, <code>exp</code>, <code>log</code>, <code>log10</code>, <code>ceil</code>, <code>floor</code>, <code>round</code>, <code>fabs</code>, <code>fmod</code> e outras.</td></tr>
@@ -1661,7 +1668,7 @@ arr[<span class="tk-n">2</span>] = <span class="tk-n">15</span>;
             <h3>O que não funciona (ainda)</h3>
             <ul>
                 <li><strong>Um arquivo só</strong>: <code>#include "meu.h"</code> é ignorado com aviso.</li>
-                <li><strong>Arquivos</strong>: <code>fopen</code> devolve <code>NULL</code>, com aviso.</li>
+                <li><strong>Arquivos binários</strong>: <code>fread</code> e <code>fwrite</code> ainda não funcionam; os arquivos de texto sim. O IFSCee grava na hora, sem o buffer do C, e não tem pastas: o nome do arquivo é o do painel Arquivos.</li>
                 <li><strong><code>goto</code> e rótulos</strong>: dão erro; use laços e <code>break</code>.</li>
                 <li><strong>Funções com número variável de argumentos</strong> escritas por você (<code>va_list</code>, <code>&lt;stdarg.h&gt;</code>): dão erro. O <code>printf</code> e o <code>scanf</code> da biblioteca funcionam.</li>
                 <li><strong>Campos de bits</strong> (<code>unsigned a : 3;</code>): aceitos, mas cada campo ocupa um <code>unsigned</code> inteiro, então o <code>sizeof</code> da struct difere do gcc.</li>

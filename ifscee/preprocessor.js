@@ -20,6 +20,8 @@ const CABECALHOS_CONHECIDOS = new Set(['stdio.h', 'stdlib.h', 'string.h', 'math.
 const CABECALHO_DA_FUNCAO = {
     printf: 'stdio.h', scanf: 'stdio.h', puts: 'stdio.h', putchar: 'stdio.h', getchar: 'stdio.h',
     fgets: 'stdio.h', gets: 'stdio.h', sprintf: 'stdio.h', fprintf: 'stdio.h', sscanf: 'stdio.h',
+    fopen: 'stdio.h', fclose: 'stdio.h', fscanf: 'stdio.h', fputs: 'stdio.h', fputc: 'stdio.h', fgetc: 'stdio.h',
+    feof: 'stdio.h', fseek: 'stdio.h', ftell: 'stdio.h', rewind: 'stdio.h', remove: 'stdio.h', rename: 'stdio.h',
     malloc: 'stdlib.h', calloc: 'stdlib.h', realloc: 'stdlib.h', free: 'stdlib.h', rand: 'stdlib.h',
     srand: 'stdlib.h', atoi: 'stdlib.h', exit: 'stdlib.h', system: 'stdlib.h',
     strlen: 'string.h', strcpy: 'string.h', strcat: 'string.h', strcmp: 'string.h', strncpy: 'string.h',

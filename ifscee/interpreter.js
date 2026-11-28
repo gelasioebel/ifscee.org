@@ -373,8 +373,45 @@ class MemoryManager {
         this.rodataPointer = SEGMENTOS.RODATA[0];
         this.pilhaDeAlocacoes = []; // endereços na stack, na ordem de alocação
         this.blocosHeap = [];       // { inicio, fim, ativo, zerado, escritos }, em ordem de endereço
-        this.diario = [];           // {e, a, d} para a RAM; {m, a, d} para metadados
+        // Diário: {e, a, d} para a RAM; {m, a, d} para metadados; {f, ...} para arquivos
+        this.diario = [];
+        // Sistema de arquivos simulado: nome → bytes. Começa com os arquivos do painel Arquivos.
+        this.arquivos = new Map();
+        this.arquivosIniciais = new Map();
     }
+
+    // ── Arquivos ─────────────────────────────────────────────────────
+
+    carregaArquivos(mapa) {
+        for (const [nome, bytes] of mapa) {
+            this.arquivos.set(nome, bytes.slice());
+            this.arquivosIniciais.set(nome, bytes.slice());
+        }
+    }
+
+    // Troca o conteúdo inteiro (criar, truncar, apagar com undefined); guarda cópias
+    trocaArquivo(nome, bytes) {
+        const antes = this.arquivos.has(nome) ? this.arquivos.get(nome).slice() : undefined;
+        if (bytes === undefined) this.arquivos.delete(nome);
+        else this.arquivos.set(nome, bytes.slice());
+        this.diario.push({ f: nome, a: antes, d: bytes === undefined ? undefined : bytes.slice() });
+    }
+
+    // Um byte na posição: sobrescreve, ou acrescenta no fim (a: undefined)
+    escreveByteNoArquivo(nome, indice, byte) {
+        if (!this.arquivos.has(nome)) this.trocaArquivo(nome, []);
+        const dados = this.arquivos.get(nome);
+        while (dados.length < indice) { // fseek além do fim: o buraco vira zeros
+            dados.push(0);
+            this.diario.push({ f: nome, i: dados.length - 1, a: undefined, d: 0 });
+        }
+        const antes = indice < dados.length ? dados[indice] : undefined;
+        dados[indice] = byte;
+        this.diario.push({ f: nome, i: indice, a: antes, d: byte });
+    }
+
+    // Marca que o programa usou o arquivo (o painel mostra só os usados)
+    tocaArquivo(nome) { this.diario.push({ f: nome, t: 1 }); }
 
     // ── Alterações registradas no diário ─────────────────────────────
 
@@ -688,11 +725,14 @@ class MemoryManager {
  * aplicando ou desfazendo o diário, sem tocar na memória do interpretador.
  */
 class VisaoMemoria {
-    constructor(diario) {
+    constructor(diario, arquivosIniciais = new Map()) {
         this.diario = diario;
         this.posicao = 0;
         this.ram = new Map();
         this.allocations = new Map();
+        this.arquivos = new Map();
+        for (const [nome, bytes] of arquivosIniciais) this.arquivos.set(nome, bytes.slice());
+        this.toques = new Map(); // nome → quantas vezes o programa usou o arquivo até aqui
     }
 
     irPara(alvo) {
@@ -703,6 +743,7 @@ class VisaoMemoria {
     }
 
     aplica(registro, lado) {
+        if (registro.f !== undefined) { this.aplicaArquivo(registro, lado); return; }
         const valor = registro[lado];
         if (registro.m !== undefined) {
             if (valor === undefined) this.allocations.delete(registro.m);
@@ -712,6 +753,26 @@ class VisaoMemoria {
         } else {
             this.ram.set(registro.e, valor);
         }
+    }
+
+    aplicaArquivo(registro, lado) {
+        const nome = registro.f;
+        if (registro.t) {
+            const n = (this.toques.get(nome) || 0) + (lado === 'd' ? 1 : -1);
+            if (n > 0) this.toques.set(nome, n); else this.toques.delete(nome);
+            return;
+        }
+        if (registro.i !== undefined) {
+            const dados = this.arquivos.get(nome);
+            if (!dados) return;
+            if (lado === 'd') dados[registro.i] = registro.d;
+            else if (registro.a === undefined) dados.length = registro.i;
+            else dados[registro.i] = registro.a;
+            return;
+        }
+        const valor = registro[lado];
+        if (valor === undefined) this.arquivos.delete(nome);
+        else this.arquivos.set(nome, valor.slice());
     }
 
     read(endereco) { return this.ram.has(endereco) ? this.ram.get(endereco) : null; }
@@ -788,10 +849,10 @@ const RETORNOS_NATIVOS = {
     'void *': ['malloc', 'calloc', 'realloc', 'fopen', 'bsearch'],
     'char *': ['strcpy', 'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr', 'strstr', 'gets', 'fgets', 'strdup', 'setlocale', 'strtok'],
     'unsigned long': ['strlen'],
-    'long': ['atol', 'strtol', 'labs', 'time', 'clock'],
+    'long': ['atol', 'strtol', 'labs', 'time', 'clock', 'ftell'],
     'double': ['sin', 'cos', 'tan', 'asin', 'acos', 'atan', 'atan2', 'exp', 'log', 'log10', 'log2', 'sqrt', 'cbrt',
         'ceil', 'floor', 'fabs', 'round', 'trunc', 'pow', 'fmod', 'hypot', 'fmin', 'fmax', 'atof', 'strtod', 'difftime'],
-    'void': ['free', 'srand', 'exit', 'abort', 'assert', 'perror', 'qsort'],
+    'void': ['free', 'srand', 'exit', 'abort', 'assert', 'perror', 'qsort', 'rewind', 'clearerr'],
 };
 
 class IFSCeeInterpreter {
@@ -822,6 +883,13 @@ class IFSCeeInterpreter {
         this.fimDaEntrada = false;
         this.decodificadores = typeof TextDecoder !== 'undefined'
             ? { stdout: new TextDecoder(), stderr: new TextDecoder() } : null;
+
+        // Arquivos que o programa pode abrir com fopen (os do painel Arquivos): nome → texto
+        if (opcoes.arquivos) {
+            const lista = opcoes.arquivos instanceof Map ? [...opcoes.arquivos] : Object.entries(opcoes.arquivos);
+            this.memory.carregaArquivos(lista.map(([nome, conteudo]) => [nome, codificaUtf8(String(conteudo))]));
+        }
+        this.errno = 0;
 
         this.semeiaRand(1);
         this.registerBuiltIns();
@@ -872,6 +940,91 @@ class IFSCeeInterpreter {
         const total = blocos.reduce((soma, [, m]) => soma + m.tamanhoBloco, 0);
         const lista = blocos.slice(0, 4).map(([e, m]) => `${m.name} em ${e}`).join(', ');
         yield* this.avisa('vazamento', `Vazamento de memória: ${blocos.length} bloco(s), ${total} bytes no total, continuam alocados no fim do programa (${lista}${blocos.length > 4 ? ', ...' : ''}). Cada malloc, calloc ou realloc precisa de um free().`);
+    }
+
+    // Arquivos que continuam abertos no fim do programa
+    *relataArquivosAbertos() {
+        const abertos = [...this.memory.allocations.values()].filter((m) => m.isFile && m.active);
+        if (abertos.length === 0) return;
+        const nomes = abertos.slice(0, 4).map((m) => `"${m.arquivo.nome}"`).join(', ');
+        yield* this.avisa('arquivos-abertos', `${abertos.length === 1 ? 'O arquivo' : 'Os arquivos'} ${nomes}${abertos.length > 4 ? ', ...' : ''} ${abertos.length === 1 ? 'ficou aberto' : 'ficaram abertos'} no fim do programa. Feche cada arquivo com fclose(f): no C de verdade, o que ainda está no buffer pode não chegar ao disco se o programa terminar de outro jeito.`);
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // Arquivos: cada FILE é um bloco do heap (como na glibc); a posição e os
+    // indicadores de fim e de erro moram nele, então voltar passos funciona
+    // ═══════════════════════════════════════════════════════════════════
+
+    // Confere o FILE * recebido por uma função e devolve os metadados do arquivo
+    arquivoDe(h, funcao, no) {
+        const linha = no ? no.line : this.lastLine;
+        if (!h) throw new Error(`[Linha ${linha}] ⚠️ ${funcao} recebeu um FILE * nulo (NULL).\n💡 O fopen falhou (o arquivo não existe?) e o programa não testou. Depois do fopen, faça: if (f == NULL) { ... }`);
+        const meta = this.memory.allocations.get(h);
+        if (!meta || !meta.isFile) throw new Error(`[Linha ${linha}] ⚠️ ${funcao} recebeu um ponteiro que não é um FILE * aberto por fopen.`);
+        if (!meta.active) throw new Error(`[Linha ${linha}] ⚠️ ${funcao} usou um arquivo que já foi fechado com fclose.\n💡 Depois de fclose(f), não use mais f.`);
+        return meta;
+    }
+
+    posicaoDoArquivo(h) { return Number(this.memory.read(h)) || 0; }
+
+    // Escreve bytes no arquivo, na posição atual ou no fim (modo "a"); false se não pode escrever
+    *escreveNoArquivo(h, bytes, funcao, no) {
+        const meta = this.arquivoDe(h, funcao, no);
+        const { nome, modo, escrever, anexar } = meta.arquivo;
+        if (!escrever) {
+            this.memory.poe(h + 12, 1); // indicador de erro
+            yield* this.avisa(`so-leitura:${nome}`, `[Linha ${no ? no.line : this.lastLine}] ${funcao} tentou escrever em "${nome}", aberto com "${modo}" (só leitura): nada foi gravado e a função devolveu EOF. Para gravar, abra com "w", "a" ou "r+".`);
+            return false;
+        }
+        let pos = anexar ? (this.memory.arquivos.get(nome) || []).length : this.posicaoDoArquivo(h);
+        for (const b of bytes) this.memory.escreveByteNoArquivo(nome, pos++, b & 0xFF);
+        this.memory.poe(h, pos);
+        yield this.eventoMemoria();
+        return true;
+    }
+
+    // Saída para stdout, stderr ou um arquivo; false se não deu para escrever
+    *escreveEm(destino, binario, funcao, no) {
+        if (destino === FLUXOS.stdout || destino === FLUXOS.stderr) {
+            yield* this.imprime(binario, destino === FLUXOS.stderr ? 'stderr' : 'stdout');
+            return true;
+        }
+        if (destino === FLUXOS.stdin) {
+            yield* this.avisa('escreve-stdin', `[Linha ${no ? no.line : this.lastLine}] ${funcao} tentou escrever em stdin, que só serve para leitura.`);
+            return false;
+        }
+        return yield* this.escreveNoArquivo(destino, binarioParaBytes(binario), funcao, no);
+    }
+
+    // Fonte de bytes de um arquivo, no mesmo formato da entrada padrão (usada por fscanf, fgets, fgetc)
+    fonteArquivo(h, funcao, no) {
+        const meta = this.arquivoDe(h, funcao, no);
+        const self = this;
+        const { nome, ler, modo } = meta.arquivo;
+        const dados = () => self.memory.arquivos.get(nome) || [];
+        const chegouAoFim = () => { if (Number(self.memory.read(h + 8)) !== 1) self.memory.poe(h + 8, 1); return -1; };
+        let avisou = false;
+        const podeLer = function* () {
+            if (ler) return true;
+            self.memory.poe(h + 12, 1);
+            if (!avisou) { avisou = true; yield* self.avisa(`so-escrita:${nome}`, `[Linha ${no ? no.line : self.lastLine}] ${funcao} tentou ler "${nome}", aberto com "${modo}" (só escrita). Para ler e gravar no mesmo arquivo, abra com "r+", "w+" ou "a+".`); }
+            return false;
+        };
+        return {
+            *espia() {
+                if (!(yield* podeLer())) return -1;
+                const p = self.posicaoDoArquivo(h);
+                return p < dados().length ? dados()[p] : chegouAoFim();
+            },
+            *le() {
+                if (!(yield* podeLer())) return -1;
+                const p = self.posicaoDoArquivo(h);
+                if (p >= dados().length) return chegouAoFim();
+                self.memory.poe(h, p + 1);
+                return dados()[p];
+            },
+            consumidos() { return self.posicaoDoArquivo(h); },
+        };
     }
 
     // ═══════════════════════════════════════════════════════════════════
@@ -958,7 +1111,6 @@ class IFSCeeInterpreter {
         for (const [tipo, nomes] of Object.entries(RETORNOS_NATIVOS)) for (const n of nomes) retornos.set(n, tipo);
         const nativa = (nome, fn) => this.registraNativa(nome, fn, retornos.get(nome) || 'int');
         const texto = (endereco) => self.memory.leStringBinaria(endereco);
-        const fluxoDe = (valor) => (valor === FLUXOS.stderr ? 'stderr' : 'stdout');
 
         // ─── Constantes das bibliotecas ───────────────────────────────
         const constantes = {
@@ -969,6 +1121,7 @@ class IFSCeeInterpreter {
             LONG_MAX: 9223372036854775807, LONG_MIN: -9223372036854775808,
             LC_CTYPE: 0, LC_NUMERIC: 1, LC_TIME: 2, LC_COLLATE: 3, LC_MONETARY: 4, LC_MESSAGES: 5, LC_ALL: 6,
             CLOCKS_PER_SEC: 1000000, BUFSIZ: 8192,
+            SEEK_SET: 0, SEEK_CUR: 1, SEEK_END: 2, FOPEN_MAX: 16, FILENAME_MAX: 4096,
         };
         for (const [nome, valor] of Object.entries(constantes)) this.registraConstante(nome, valor, nome === 'UINT_MAX' ? 'unsigned int' : (nome.startsWith('LONG') || nome === 'CLOCKS_PER_SEC' ? 'long' : 'int'));
         this.registraConstante('M_PI', Math.PI, 'double');
@@ -1020,6 +1173,9 @@ class IFSCeeInterpreter {
             if (!meta || meta.region !== 'HEAP') {
                 throw new Error(`[Linha ${no.line}] ⚠️ FREE INVÁLIDO: o endereço ${endereco} não é o início de um bloco de malloc.\n💡 free() só aceita o ponteiro devolvido por malloc/calloc/realloc.`);
             }
+            if (meta.isFile) {
+                throw new Error(`[Linha ${no.line}] ⚠️ free() recebeu um FILE * (arquivo "${meta.arquivo.nome}").\n💡 Arquivos abertos com fopen são fechados com fclose(f), não com free.`);
+            }
             i.memory.freeHeapRange(endereco);
             yield i.eventoMemoria();
             return null;
@@ -1062,6 +1218,7 @@ class IFSCeeInterpreter {
             const codigo = TypeSystem.cast(args[0] || 0, 'int');
             yield* i.esvaziaSaida();
             yield* i.relataVazamentos();
+            yield* i.relataArquivosAbertos();
             yield { type: 'PROGRAM_END', exitCode: codigo, previousLine: i.lastLine, memory: i.memory, pos: i.posicaoMemoria };
             throw new Error(`__EXIT_${codigo}__`);
         });
@@ -1087,8 +1244,7 @@ class IFSCeeInterpreter {
             if (args.length < 2) return 0;
             yield* i.verificaFormato(no, env, 1, 'fprintf');
             const saida = i.formatPrintf(args.slice(1), i);
-            yield* i.imprime(saida, fluxoDe(args[0]));
-            return saida.length;
+            return (yield* i.escreveEm(args[0], saida, 'fprintf', no)) ? saida.length : -1;
         });
 
         nativa('sprintf', function* (args, i, no, env) {
@@ -1114,38 +1270,184 @@ class IFSCeeInterpreter {
             return s.length + 1;
         });
 
-        nativa('fputs', function* (args, i) {
-            yield* i.imprime(texto(args[0]), fluxoDe(args[1]));
-            return 1;
+        nativa('fputs', function* (args, i, no) {
+            return (yield* i.escreveEm(args[1], texto(args[0]), 'fputs', no)) ? 1 : -1;
         });
 
-        const poeCaractere = function* (args, i, fluxo) {
+        const poeCaractere = function* (args, i, destino, funcao, no) {
             const c = Math.trunc(args[0]) & 0xFF;
-            yield* i.imprime(String.fromCharCode(c), fluxo);
-            return c;
+            return (yield* i.escreveEm(destino, String.fromCharCode(c), funcao, no)) ? c : -1;
         };
-        nativa('putchar', function* (args, i) { return yield* poeCaractere(args, i, 'stdout'); });
-        nativa('fputc', function* (args, i) { return yield* poeCaractere(args, i, fluxoDe(args[1])); });
-        nativa('putc', function* (args, i) { return yield* poeCaractere(args, i, fluxoDe(args[1])); });
+        nativa('putchar', function* (args, i, no) { return yield* poeCaractere(args, i, FLUXOS.stdout, 'putchar', no); });
+        nativa('fputc', function* (args, i, no) { return yield* poeCaractere(args, i, args[1], 'fputc', no); });
+        nativa('putc', function* (args, i, no) { return yield* poeCaractere(args, i, args[1], 'putc', no); });
 
+        // Mensagens da glibc para os errno que o IFSCee produz
+        const MENSAGENS_ERRNO = { 0: 'Success', 2: 'No such file or directory', 13: 'Permission denied', 21: 'Is a directory', 22: 'Invalid argument', 24: 'Too many open files' };
         nativa('perror', function* (args, i) {
             const s = args[0] ? texto(args[0]) : '';
-            yield* i.imprime((s ? s + ': ' : '') + 'Success\n', 'stderr');
+            const mensagem = MENSAGENS_ERRNO[i.errno] || `Unknown error ${i.errno}`;
+            yield* i.imprime((s ? s + ': ' : '') + mensagem + '\n', 'stderr');
             return null;
         });
 
-        nativa('fflush', function* (args, i) {
+        nativa('fflush', function* (args, i, no) {
             if (args[0] === FLUXOS.stdin) {
                 yield* i.avisa('fflush', 'fflush(stdin) não é definido pela norma do C: funciona em alguns compiladores do Windows, mas não no gcc. Para descartar o resto da linha, use: while (getchar() != \'\\n\');');
+                return 0;
             }
+            if (args[0] && args[0] !== FLUXOS.stdout && args[0] !== FLUXOS.stderr) i.arquivoDe(args[0], 'fflush', no);
+            return 0; // o IFSCee grava na hora, sem buffer
+        });
+
+        // ─── stdio.h: arquivos ────────────────────────────────────────
+        // O sistema de arquivos tem só nomes, sem pastas: "./x.txt" vira "x.txt"
+        const nomeDeArquivo = (bruto) => String(bruto).replace(/^(\.\/)+/, '');
+        const LIMITE_ARQUIVOS_ABERTOS = 64;
+
+        nativa('fopen', function* (args, i, no) {
+            const linha = no ? no.line : i.lastLine;
+            if (!args[0] || !args[1]) throw new Error(`[Linha ${linha}] ⚠️ fopen recebeu NULL no nome ou no modo.`);
+            const nome = nomeDeArquivo(texto(args[0]));
+            const modo = texto(args[1]);
+            const partes = /^([rwa])(b?)(\+?)(b?)$/.exec(modo);
+            const falha = function* (errno, chave, mensagem) {
+                i.errno = errno;
+                yield* i.avisa(chave, `[Linha ${linha}] fopen("${nome}", "${modo}") devolveu NULL: ${mensagem}`);
+                return 0;
+            };
+            if (!partes || (partes[2] && partes[4])) return yield* falha(22, `fopen-modo:${modo}`, 'o modo precisa ser "r", "w" ou "a", com "+" e "b" opcionais (por exemplo, "r+" ou "wb").');
+            if (nome === '') return yield* falha(2, 'fopen-vazio', 'o nome do arquivo está vazio.');
+            if (/[\/\\]/.test(nome)) return yield* falha(2, `fopen-pasta:${nome}`, 'o IFSCee não tem pastas; use só o nome do arquivo, como "dados.txt", e salve-o no painel Arquivos.');
+            const base = partes[1];
+            const mais = partes[3] === '+';
+            const existe = i.memory.arquivos.has(nome);
+            if (base === 'r' && !existe) {
+                return yield* falha(2, `fopen-inexistente:${nome}`, `não existe um arquivo "${nome}" no painel Arquivos. Salve um arquivo com esse nome antes de executar. E sempre teste o resultado: if (f == NULL) { ... }`);
+            }
+            const abertos = [...i.memory.allocations.values()].filter((m) => m.isFile && m.active).length;
+            if (abertos >= LIMITE_ARQUIVOS_ABERTOS) return yield* falha(24, 'fopen-muitos', `já há ${abertos} arquivos abertos. Feche os que não usa mais com fclose.`);
+
+            if (base === 'w' || (base === 'a' && !existe)) i.memory.trocaArquivo(nome, []);
+            i.memory.tocaArquivo(nome);
+            // FILE no heap, como a glibc faz: 216 bytes, o sizeof(FILE) no Linux de 64 bits
+            const h = i.memory.allocateHeap(216, true, `FILE (${nome})`);
+            if (!h) return yield* falha(24, 'fopen-heap', 'não há memória no heap para o FILE.');
+            const meta = i.memory.allocations.get(h);
+            i.memory.poeMeta(h, {
+                ...meta, type: 'FILE', tipoCompleto: 'FILE', isArray: false, isFile: true,
+                arquivo: Object.freeze({ nome, modo, ler: base === 'r' || mais, escrever: base !== 'r' || mais, anexar: base === 'a' }),
+            });
+            // "a" começa no fim do arquivo; "a+" lê do começo, mas grava sempre no fim
+            if (base === 'a' && !mais) i.memory.poe(h, (i.memory.arquivos.get(nome) || []).length);
+            yield i.eventoMemoria();
+            return h;
+        });
+
+        nativa('fclose', function* (args, i, no) {
+            if (args[0] === FLUXOS.stdin || args[0] === FLUXOS.stdout || args[0] === FLUXOS.stderr) return 0;
+            i.arquivoDe(args[0], 'fclose', no);
+            i.memory.freeHeapRange(args[0]);
+            yield i.eventoMemoria();
             return 0;
         });
 
-        nativa('fopen', function* (args, i) {
-            yield* i.avisa('fopen', 'Arquivos não são suportados pelo IFSCee: fopen() devolve NULL.');
+        nativa('feof', function* (args, i, no) {
+            if (args[0] === FLUXOS.stdin) return i.fimDaEntrada && i.posEntrada >= i.entrada.length ? 1 : 0;
+            i.arquivoDe(args[0], 'feof', no);
+            return Number(i.memory.read(args[0] + 8)) ? 1 : 0;
+        });
+
+        nativa('ferror', function* (args, i, no) {
+            if (args[0] === FLUXOS.stdin || args[0] === FLUXOS.stdout || args[0] === FLUXOS.stderr) return 0;
+            i.arquivoDe(args[0], 'ferror', no);
+            return Number(i.memory.read(args[0] + 12)) ? 1 : 0;
+        });
+
+        const limpaIndicadores = (i, h) => {
+            if (Number(i.memory.read(h + 8))) i.memory.poe(h + 8, 0);
+            if (Number(i.memory.read(h + 12))) i.memory.poe(h + 12, 0);
+        };
+
+        nativa('clearerr', function* (args, i, no) {
+            if (args[0] === FLUXOS.stdin) { i.fimDaEntrada = false; return null; }
+            i.arquivoDe(args[0], 'clearerr', no);
+            limpaIndicadores(i, args[0]);
+            yield i.eventoMemoria();
+            return null;
+        });
+
+        nativa('rewind', function* (args, i, no) {
+            i.arquivoDe(args[0], 'rewind', no);
+            i.memory.poe(args[0], 0);
+            limpaIndicadores(i, args[0]);
+            yield i.eventoMemoria();
+            return null;
+        });
+
+        nativa('fseek', function* (args, i, no) {
+            const meta = i.arquivoDe(args[0], 'fseek', no);
+            const deslocamento = Math.trunc(Number(args[1]) || 0);
+            const origem = Math.trunc(Number(args[2]) || 0);
+            const tamanho = (i.memory.arquivos.get(meta.arquivo.nome) || []).length;
+            const base = origem === 0 ? 0 : origem === 1 ? i.posicaoDoArquivo(args[0]) : origem === 2 ? tamanho : NaN;
+            const destino = base + deslocamento;
+            if (!Number.isFinite(destino) || destino < 0) { i.errno = 22; return -1; }
+            i.memory.poe(args[0], destino);
+            if (Number(i.memory.read(args[0] + 8))) i.memory.poe(args[0] + 8, 0);
+            yield i.eventoMemoria();
             return 0;
         });
-        nativa('fclose', function* () { return 0; });
+
+        nativa('ftell', function* (args, i, no) {
+            i.arquivoDe(args[0], 'ftell', no);
+            return i.posicaoDoArquivo(args[0]);
+        });
+
+        nativa('ungetc', function* (args, i, no) {
+            const c = Math.trunc(args[0]);
+            if (c === -1) return -1;
+            if (args[1] === FLUXOS.stdin) {
+                if (i.posEntrada > 0) i.posEntrada--; else i.entrada.unshift(c & 0xFF);
+                return c & 0xFF;
+            }
+            i.arquivoDe(args[1], 'ungetc', no);
+            const p = i.posicaoDoArquivo(args[1]);
+            if (p === 0) return -1;
+            i.memory.poe(args[1], p - 1);
+            if (Number(i.memory.read(args[1] + 8))) i.memory.poe(args[1] + 8, 0);
+            return c & 0xFF;
+        });
+
+        nativa('remove', function* (args, i) {
+            const nome = nomeDeArquivo(texto(args[0]));
+            if (!i.memory.arquivos.has(nome)) { i.errno = 2; return -1; }
+            i.memory.tocaArquivo(nome);
+            i.memory.trocaArquivo(nome, undefined);
+            yield i.eventoMemoria();
+            return 0;
+        });
+
+        nativa('rename', function* (args, i) {
+            const velho = nomeDeArquivo(texto(args[0]));
+            const novo = nomeDeArquivo(texto(args[1]));
+            if (!i.memory.arquivos.has(velho)) { i.errno = 2; return -1; }
+            if (/[\/\\]/.test(novo) || novo === '') { i.errno = 2; return -1; }
+            if (velho === novo) return 0;
+            const conteudo = i.memory.arquivos.get(velho).slice();
+            i.memory.tocaArquivo(velho);
+            i.memory.tocaArquivo(novo);
+            i.memory.trocaArquivo(novo, conteudo);
+            i.memory.trocaArquivo(velho, undefined);
+            yield i.eventoMemoria();
+            return 0;
+        });
+
+        for (const nome of ['fread', 'fwrite', 'tmpfile', 'freopen', 'setvbuf']) {
+            nativa(nome, function* (args, i, no) {
+                throw new Error(`[Linha ${no ? no.line : i.lastLine}] ${nome}() ainda não é suportado pelo IFSCee. Para arquivos de texto, use fprintf, fscanf, fgets e fputs.`);
+            });
+        }
 
         // ─── stdio.h: entrada ─────────────────────────────────────────
         nativa('scanf', function* (args, i) {
@@ -1156,15 +1458,24 @@ class IFSCeeInterpreter {
             return yield* i.executaScanf(texto(args[1]), args.slice(2), i.fonteTexto(i.memory.leBytes(args[0])));
         });
 
-        nativa('fscanf', function* (args, i) {
-            if (args[0] !== FLUXOS.stdin) throw new Error('⚠️ fscanf: só stdin é suportado.');
-            return yield* i.executaScanf(texto(args[1]), args.slice(2), i.fonteStdin());
+        // Fonte de leitura: a entrada padrão ou um arquivo aberto
+        const fonteDe = (i, h, funcao, no) => (h === FLUXOS.stdin ? i.fonteStdin() : i.fonteArquivo(h, funcao, no));
+
+        nativa('fscanf', function* (args, i, no) {
+            const fonte = fonteDe(i, args[0], 'fscanf', no);
+            const r = yield* i.executaScanf(texto(args[1]), args.slice(2), fonte);
+            if (args[0] !== FLUXOS.stdin) yield i.eventoMemoria();
+            return r;
         });
 
-        const leCaractere = function* (i) { return yield* i.fonteStdin().le(); };
-        nativa('getchar', function* (args, i) { return yield* leCaractere(i); });
-        nativa('getc', function* (args, i) { return yield* leCaractere(i); });
-        nativa('fgetc', function* (args, i) { return yield* leCaractere(i); });
+        const leCaractere = function* (i, h, funcao, no) {
+            const c = yield* fonteDe(i, h, funcao, no).le();
+            if (h !== FLUXOS.stdin) yield i.eventoMemoria();
+            return c;
+        };
+        nativa('getchar', function* (args, i, no) { return yield* leCaractere(i, FLUXOS.stdin, 'getchar', no); });
+        nativa('getc', function* (args, i, no) { return yield* leCaractere(i, args[0], 'getc', no); });
+        nativa('fgetc', function* (args, i, no) { return yield* leCaractere(i, args[0], 'fgetc', no); });
 
         nativa('gets', function* (args, i) {
             const fonte = i.fonteStdin();
@@ -1176,10 +1487,9 @@ class IFSCeeInterpreter {
             return args[0];
         });
 
-        nativa('fgets', function* (args, i) {
-            if (args[2] !== FLUXOS.stdin) throw new Error('⚠️ fgets: só stdin é suportado no IFSCee.');
+        nativa('fgets', function* (args, i, no) {
             const limite = (args[1] || 0) - 1;
-            const fonte = i.fonteStdin();
+            const fonte = fonteDe(i, args[2], 'fgets', no);
             const bytes = [];
             while (bytes.length < limite) {
                 const b = yield* fonte.le();
@@ -1930,6 +2240,7 @@ class IFSCeeInterpreter {
         const exitCode = (r && r.type === 'RETURN' && r.value !== null && r.value !== undefined) ? TypeSystem.cast(r.value, 'int') : 0;
         yield* this.esvaziaSaida();
         yield* this.relataVazamentos();
+        yield* this.relataArquivosAbertos();
         yield { type: 'PROGRAM_END', exitCode, previousLine: this.lastLine, memory: this.memory, pos: this.posicaoMemoria };
         return exitCode;
     }

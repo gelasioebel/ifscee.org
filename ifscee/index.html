@@ -156,9 +156,15 @@ int main() {
 
         <section class="panel panel--output">
             <header class="panel__head">
-                <h2 class="panel__title">Saída do Programa</h2>
+                <div class="abas" role="tablist" aria-label="Resultado do programa">
+                    <button type="button" role="tab" id="aba-saida" class="aba aba--ativa" aria-selected="true" aria-controls="output-panel">Saída do Programa</button>
+                    <button type="button" role="tab" id="aba-arquivos" class="aba" aria-selected="false" aria-controls="arquivos-programa" tabindex="-1">Arquivos do Programa <span id="contador-arquivos" class="aba__contador" hidden>0</span></button>
+                </div>
             </header>
-            <div id="output-panel" class="panel__body terminal-output" aria-live="polite"></div>
+            <div id="output-panel" class="panel__body terminal-output" role="tabpanel" aria-labelledby="aba-saida" aria-live="polite"></div>
+            <div id="arquivos-programa" class="panel__body arquivos-programa" role="tabpanel" aria-labelledby="aba-arquivos" hidden>
+                <p class="empty-msg">O programa ainda não usou nenhum arquivo. Ele pode ler com fopen("nome", "r") os arquivos salvos no painel Arquivos.</p>
+            </div>
             <form id="entrada-programa" class="entrada-programa" hidden>
                 <label for="campo-entrada" class="entrada-programa__rotulo">O programa espera entrada:</label>
                 <input id="campo-entrada" class="entrada-programa__campo" type="text" autocomplete="off" spellcheck="false" placeholder="Digite e tecle Enter">
@@ -210,6 +216,15 @@ int main() {
             <div class="example-grid">
                 <button class="example-card" data-exemplo="stdio-1"><strong>Printf Completo</strong><span>width, precision, flags</span></button>
                 <button class="example-card" data-exemplo="stdio-2"><strong>puts, putchar, sprintf</strong></button>
+            </div>
+        </section>
+
+        <section class="example-group">
+            <h3 class="example-group__title">Arquivos</h3>
+            <div class="example-grid">
+                <button class="example-card" data-exemplo="arquivo-1"><strong>Gravar e ler</strong><span>fprintf, fscanf, fclose</span></button>
+                <button class="example-card" data-exemplo="arquivo-2"><strong>Ler do painel Arquivos</strong><span>fopen com teste de NULL</span></button>
+                <button class="example-card" data-exemplo="arquivo-3"><strong>Linhas e posição</strong><span>fgets, fgetc, ftell, rewind</span></button>
             </div>
         </section>
 
