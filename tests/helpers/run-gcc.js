@@ -32,6 +32,7 @@ function rodaGccDetalhado(codigo, entrada = '', opcoes = {}) {
     const binario = join(dir, 'prog');
     const pasta = join(dir, 'trabalho');
     mkdirSync(pasta);
+    // Conteúdo em texto, ou Buffer/Uint8Array para arquivos binários
     for (const [nome, conteudo] of Object.entries(opcoes.arquivos || {})) writeFileSync(join(pasta, nome), conteudo);
     try {
         writeFileSync(fonte, codigo);
@@ -43,8 +44,12 @@ function rodaGccDetalhado(codigo, entrada = '', opcoes = {}) {
         }
         const execucao = spawnSync(binario, [], { input: entrada, encoding: 'utf8', timeout: 5000, cwd: pasta });
         const arquivos = {};
+        const bytesDosArquivos = {};
         for (const nome of readdirSync(pasta)) {
-            if (statSync(join(pasta, nome)).isFile()) arquivos[nome] = readFileSync(join(pasta, nome), 'utf8');
+            if (!statSync(join(pasta, nome)).isFile()) continue;
+            const conteudo = readFileSync(join(pasta, nome));
+            arquivos[nome] = conteudo.toString('utf8');
+            bytesDosArquivos[nome] = conteudo.toString('hex');
         }
         return {
             compilou: true,
@@ -53,7 +58,8 @@ function rodaGccDetalhado(codigo, entrada = '', opcoes = {}) {
             sinal: execucao.signal,
             codigoSaida: execucao.status,
             erro: execucao.signal ? `sinal ${execucao.signal}` : null,
-            arquivos
+            arquivos,
+            bytesDosArquivos
         };
     } finally {
         rmSync(dir, { recursive: true, force: true });

@@ -27,7 +27,7 @@ const campoEntrada = document.getElementById('campo-entrada');
 const btnEnviarEntrada = document.getElementById('btn-enviar-entrada');
 const btnEof = document.getElementById('btn-eof');
 
-let executionEngine = null; let history = []; let currentStepIndex = -1;
+let executionEngine = null; let historico = []; let currentStepIndex = -1;
 // Variáveis observadas, pelo endereço: em recursão cada chamada tem a sua (UI-19)
 let watchedVariables = new Map(); // endereço → { nome }
 let autoPlayInterval = null;
@@ -48,10 +48,18 @@ let filhosNaSaida = 0, textoNoFim = 0, fimEhTexto = false, ultimaPosicao = 0;
 
 outputPanel.dataset.vazio = 'A saída do programa aparece aqui.';
 
+// "1 byte", "4 bytes"
+const bytesPorExtenso = (n) => `${n} ${n === 1 ? 'byte' : 'bytes'}`;
+
 function escapaHtml(texto) {
     return String(texto)
         .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
         .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+
+// JSON da AST: constantes inteiras enormes são BigInt, que o JSON.stringify recusa; viram texto
+function jsonSeguro(valor, espacos) {
+    return JSON.stringify(valor, (chave, v) => (typeof v === 'bigint' ? v.toString() : v), espacos);
 }
 
 const palavrasChave = new Set(['if', 'else', 'while', 'for', 'do', 'break', 'continue', 'return', 'sizeof',
@@ -277,7 +285,7 @@ function mostraEditor() {
 
 // Volta para a edição: para a execução e esconde a entrada
 function saiDaExecucao() {
-    const ultimo = history[history.length - 1];
+    const ultimo = historico[historico.length - 1];
     mostraEditor();
     toggleButtons(false); executionEngine = null;
     aguardandoEntrada = false; modoContinuo = null;
@@ -313,7 +321,7 @@ function mostraStatus(texto, tipo = 'info') {
 // Download de um arquivo gerado na página. A URL só é revogada depois,
 // porque revogar logo após o click() cancela o download em alguns navegadores (UI-15).
 function baixaArquivo(nome, conteudo, tipo = 'text/plain') {
-    const url = URL.createObjectURL(new Blob([conteudo], { type: `${tipo};charset=utf-8` }));
+    const url = URL.createObjectURL(new Blob([conteudo], { type: tipo.startsWith('text/') || tipo.endsWith('json') ? `${tipo};charset=utf-8` : tipo }));
     const a = document.createElement('a');
     a.href = url; a.download = nome; a.rel = 'noopener';
     document.body.appendChild(a);
@@ -330,7 +338,7 @@ btnPrepare.addEventListener('click', () => {
     paraPlay();
     outputPanel.replaceChildren();
     memoryVisualizer.innerHTML = '<p class="empty-msg">Aguardando execução...</p>';
-    history = [];
+    historico = [];
     currentStepIndex = -1;
     reiniciaSaida();
     aguardandoEntrada = false;
@@ -421,39 +429,39 @@ const LIMITE_EVENTOS_POR_PASSO = 10000;
 function avancaUmPasso() {
     let indice = currentStepIndex;
     for (let n = 0; n < LIMITE_EVENTOS_POR_PASSO; n++) {
-        if (indice < history.length - 1) indice++;
+        if (indice < historico.length - 1) indice++;
         else {
             if (aguardandoEntrada || motorTerminou || !avancaMotor()) break;
-            indice = history.length - 1;
+            indice = historico.length - 1;
         }
-        if (ehParada(history[indice])) break;
+        if (ehParada(historico[indice])) break;
     }
     if (indice === currentStepIndex) return null;
     currentStepIndex = indice;
-    applyState(history[indice]);
-    return history[indice];
+    applyState(historico[indice]);
+    return historico[indice];
 }
 
 function voltaUmPasso() {
     let indice = currentStepIndex - 1;
-    while (indice > 0 && !ehParada(history[indice])) indice--;
+    while (indice > 0 && !ehParada(historico[indice])) indice--;
     if (indice < 0) return;
     currentStepIndex = indice;
-    applyState(history[indice]);
+    applyState(historico[indice]);
 }
 
 btnNext.addEventListener('click', () => {
-    if (aguardandoEntrada && currentStepIndex === history.length - 1) { campoEntrada.focus(); return; }
+    if (aguardandoEntrada && currentStepIndex === historico.length - 1) { campoEntrada.focus(); return; }
     avancaUmPasso();
 });
 
 btnPrev.addEventListener('click', voltaUmPasso);
 
 btnFirst.addEventListener('click', () => {
-    if (history.length === 0) return;
-    const primeira = history.findIndex(ehParada);
+    if (historico.length === 0) return;
+    const primeira = historico.findIndex(ehParada);
     currentStepIndex = primeira < 0 ? 0 : primeira;
-    applyState(history[currentStepIndex]);
+    applyState(historico[currentStepIndex]);
 });
 
 // Play e Pause trocam só o ícone e o nome acessível do botão (UI-14)
@@ -475,11 +483,11 @@ function iniciaPlay() {
     marcaBotaoPlay(true);
     const delayMs = 1000 / playSpeed;
     autoPlayInterval = setInterval(() => {
-        if (aguardandoEntrada && currentStepIndex === history.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); return; }
+        if (aguardandoEntrada && currentStepIndex === historico.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); return; }
         const evento = avancaUmPasso();
         if (!evento) { paraPlay(); return; }
         if (ehFimDoPrograma(evento)) paraPlay();
-        else if (evento.type === 'INPUT_REQUEST' && currentStepIndex === history.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); }
+        else if (evento.type === 'INPUT_REQUEST' && currentStepIndex === historico.length - 1) { paraPlay(); modoContinuo = 'play'; campoEntrada.focus(); }
     }, delayMs);
 }
 
@@ -500,8 +508,8 @@ speedControl.addEventListener('input', (e) => {
 const limitePassos = 100000;
 btnLast.addEventListener('click', () => {
     if (aguardandoEntrada) {
-        currentStepIndex = history.length - 1;
-        applyState(history[currentStepIndex]);
+        currentStepIndex = historico.length - 1;
+        applyState(historico[currentStepIndex]);
         modoContinuo = 'ultimo';
         campoEntrada.focus();
         return;
@@ -511,9 +519,9 @@ btnLast.addEventListener('click', () => {
     while (evento && !ehFimDoPrograma(evento) && evento.type !== 'INPUT_REQUEST' && ++passos < limitePassos) {
         evento = avancaMotor();
     }
-    if (history.length === 0) return;
-    currentStepIndex = history.length - 1;
-    applyState(history[currentStepIndex]);
+    if (historico.length === 0) return;
+    currentStepIndex = historico.length - 1;
+    applyState(historico[currentStepIndex]);
     if (aguardandoEntrada) { modoContinuo = 'ultimo'; campoEntrada.focus(); }
     if (passos >= limitePassos) {
         mostraAviso(`Parado após ${limitePassos.toLocaleString('pt-BR')} passos: possível laço infinito. Clique em Último para continuar.`);
@@ -535,7 +543,7 @@ function enviaEntrada(texto) {
     campoEntrada.value = '';
     const evento = avancaMotor(texto === null ? null : texto + '\n');
     if (evento) {
-        currentStepIndex = history.length - 1;
+        currentStepIndex = historico.length - 1;
         applyState(evento);
     } else {
         atualizaPainelEntrada();
@@ -549,7 +557,7 @@ function enviaEntrada(texto) {
 
 function atualizaPainelEntrada() {
     if (!painelEntrada) return;
-    const mostra = aguardandoEntrada && currentStepIndex === history.length - 1;
+    const mostra = aguardandoEntrada && currentStepIndex === historico.length - 1;
     painelEntrada.hidden = !mostra;
     if (mostra) campoEntrada.focus();
 }
@@ -626,7 +634,7 @@ function registraEvento(evento) {
         }
     }
     evento.marcaSaida = { filhos: filhosNaSaida, texto: textoNoFim, fimEhTexto };
-    history.push(evento);
+    historico.push(evento);
 }
 
 function aplicaContribuicao(evento) {
@@ -648,7 +656,7 @@ function aplicaContribuicao(evento) {
 function renderizaSaida(indice) {
     if (indice < 0) { outputPanel.replaceChildren(); saidaExibidaAte = -1; return; }
     if (saidaExibidaAte > indice) {
-        const marca = history[indice].marcaSaida;
+        const marca = historico[indice].marcaSaida;
         while (outputPanel.childNodes.length > marca.filhos) outputPanel.lastChild.remove();
         const ultimo = outputPanel.lastChild;
         if (marca.fimEhTexto && ultimo && ultimo.nodeType === 3 && ultimo.data.length > marca.texto) {
@@ -656,7 +664,7 @@ function renderizaSaida(indice) {
         }
     } else {
         if (saidaExibidaAte < 0) outputPanel.replaceChildren();
-        for (let i = saidaExibidaAte + 1; i <= indice; i++) aplicaContribuicao(history[i]);
+        for (let i = saidaExibidaAte + 1; i <= indice; i++) aplicaContribuicao(historico[i]);
     }
     saidaExibidaAte = indice;
     outputPanel.scrollTop = outputPanel.scrollHeight;
@@ -727,11 +735,17 @@ function exibeValorMemoria(valor, tipo) {
         if (valor >= 32 && valor < 127) return escapaHtml(`'${String.fromCharCode(valor)}' (${valor})`);
         return escapaHtml(String(valor));
     }
-    if (typeof valor === 'number' && typeof tipo === 'string') {
-        if (/\bfloat\b/.test(tipo) && !ehTipoPonteiro(tipo)) return escapaHtml(String(Number(valor.toPrecision(7))));
-        if (/\bdouble\b/.test(tipo) && !ehTipoPonteiro(tipo)) return escapaHtml(String(Number(valor.toPrecision(15))));
+    return escapaHtml(textoDoValor(valor, tipo));
+}
+
+// Texto de um escalar como o C mostra: float com 7 algarismos, double com 15,
+// nan e -nan, inf, e inteiros de 64 bits sem perder dígitos
+function textoDoValor(valor, tipo) {
+    if (typeof valor === 'number' && Number.isFinite(valor) && typeof tipo === 'string' && !ehTipoPonteiro(tipo)) {
+        if (/\bfloat\b/.test(tipo)) return String(Number(valor.toPrecision(7)));
+        if (/\bdouble\b/.test(tipo)) return String(Number(valor.toPrecision(15)));
     }
-    return escapaHtml(valor);
+    return TypeSystem.textoDoValor(valor);
 }
 
 // Para onde um ponteiro aponta: "v[1]", "x", "malloc(20)[+4]"
@@ -768,7 +782,7 @@ function resumoStruct(mem, endereco, nomeStruct, profundidade = 0) {
         if (campo.ehArray) return `${campo.name}: [...]`;
         if (/^(const )?struct /.test(campo.type) && !ehTipoPonteiro(campo.type)) return `${campo.name}: ${resumoStruct(mem, e, campo.type.replace(/^(const )?struct /, ''), profundidade + 1)}`;
         const v = mem.read(e);
-        return `${campo.name}: ${v === null ? '?' : (ehTipoChar(campo.type) && v >= 32 && v < 127 ? `'${String.fromCharCode(v)}'` : v)}`;
+        return `${campo.name}: ${v === null ? '?' : (ehTipoChar(campo.type) && v >= 32 && v < 127 ? `'${String.fromCharCode(v)}'` : textoDoValor(v, campo.type))}`;
     });
     return `{${partes.join(', ')}}`;
 }
@@ -824,7 +838,7 @@ function renderMemory(memoria) {
         if (meta.isStruct) {
             let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge}`;
             html += ` <span class="memoria-tipo-struct">${meta.ehUnion ? 'union' : 'struct'} ${escapaHtml(meta.structName)}</span>`;
-            html += `<br><span class="memoria-detalhe">(${meta.totalSize} bytes | Addr: ${startAddress})</span></div>`;
+            html += `<br><span class="memoria-detalhe">(${bytesPorExtenso(meta.totalSize)} | Addr: ${startAddress})</span></div>`;
             html += `<div class="struct-fields-container"><div class="struct-fields-titulo">Campos da struct</div>`;
             for (const field of meta.fields) {
                 const addr = startAddress + field.offset;
@@ -856,7 +870,7 @@ function renderMemory(memoria) {
             itemDiv.classList.add('memory-item--struct');
         } else if (meta.isArray) {
             const ehStructElemento = /^struct /.test(meta.type);
-            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge} <br><span class="memoria-detalhe">(${escapaHtml(meta.type)}[${meta.dimensions.join('][')}] | ${meta.totalLength * meta.byteSize} bytes | Addr: ${startAddress})</span></div>`;
+            let html = `<div><strong>${escapaHtml(meta.name)}</strong> ${regionBadge} <br><span class="memoria-detalhe">(${escapaHtml(meta.type)}[${meta.dimensions.join('][')}] | ${bytesPorExtenso(meta.totalLength * meta.byteSize)} | Addr: ${startAddress})</span></div>`;
             if (ehTipoChar(meta.type)) html += `<div class="memoria-string">"${escapaHtml(textoDeCharArray(mem, startAddress, Math.min(meta.totalLength, 256)))}"</div>`;
 
             if (ehStructElemento) {
@@ -900,7 +914,7 @@ function renderMemory(memoria) {
             // FILE é um typedef opaco (void): para um ponteiro que aponta para um FILE, mostra FILE *
             const alvo = val ? memoria.allocations.get(val) : null;
             const tipo = alvo && alvo.isFile && meta.type === 'void *' ? 'FILE *' : meta.type;
-            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(tipo)} | ${meta.byteSize} bytes | Addr: ${startAddress}</div>`;
+            itemDiv.innerHTML = `<strong>${escapaHtml(meta.name)}</strong> = ${display}${destino ? ` <span class="memoria-destino">→ ${escapaHtml(destino)}</span>` : ''} ${regionBadge} <div class="memoria-detalhe">Tipo: ${escapaHtml(tipo)} | ${bytesPorExtenso(meta.byteSize)} | Addr: ${startAddress}</div>`;
         }
         if (podeObservar) {
             const observada = watchedVariables.has(startAddress);
@@ -925,6 +939,53 @@ function renderMemory(memoria) {
 const LIMITE_BYTES_EXIBIDOS = 8000;
 const decodificadorDeArquivo = typeof TextDecoder !== 'undefined' ? new TextDecoder() : null;
 const textoDosBytes = (bytes) => (decodificadorDeArquivo ? decodificadorDeArquivo.decode(Uint8Array.from(bytes)) : String.fromCharCode(...bytes));
+
+// Arquivo binário (fwrite de ints, structs...): tem byte 0, controle fora de \t \n \r, ou não é UTF-8
+function ehBinario(bytes) {
+    const amostra = bytes.length > LIMITE_BYTES_EXIBIDOS ? bytes.slice(0, LIMITE_BYTES_EXIBIDOS) : bytes;
+    if (amostra.some((b) => b === 0 || b === 127 || (b < 32 && b !== 9 && b !== 10 && b !== 13))) return true;
+    if (typeof TextDecoder === 'undefined') return false;
+    // stream: um caractere cortado no fim da amostra não conta como erro
+    try { new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(amostra), { stream: true }); return false; } catch (e) { return true; }
+}
+
+// Linha de 16 bytes: posição, bytes em hexadecimal e os que são texto (os outros viram '.')
+const BYTES_POR_LINHA = 16;
+const LARGURA_DA_LINHA_HEXA = 6 + 2 + BYTES_POR_LINHA * 3 - 1 + 2 + BYTES_POR_LINHA + 2 + 1;
+function linhaHexadecimal(bytes, inicio) {
+    const fatia = bytes.slice(inicio, inicio + BYTES_POR_LINHA);
+    const hexa = Array.from({ length: BYTES_POR_LINHA }, (_, k) => (k < fatia.length ? fatia[k].toString(16).padStart(2, '0') : '  ')).join(' ');
+    const texto = fatia.map((b) => (b >= 32 && b < 127 ? String.fromCharCode(b) : '.')).join('').padEnd(BYTES_POR_LINHA, ' ');
+    return `${inicio.toString(16).padStart(6, '0')}  ${hexa}  |${texto}|\n`;
+}
+
+// Visão hexadecimal de um arquivo binário, com as marcas de posição dos FILE abertos
+function hexadecimalComCursores(bytes, cursores) {
+    const pre = document.createElement('pre');
+    pre.className = 'arquivo-conteudo arquivo-conteudo--hexa';
+    const limite = Math.min(bytes.length, LIMITE_BYTES_EXIBIDOS);
+    let texto = '';
+    for (let i = 0; i < limite; i += BYTES_POR_LINHA) texto += linhaHexadecimal(bytes, i);
+    // A posição p fica antes do byte p, na coluna dele
+    const deslocamento = (p) => Math.min(texto.length, Math.floor(p / BYTES_POR_LINHA) * LARGURA_DA_LINHA_HEXA + (p % BYTES_POR_LINHA === 0 && p >= limite ? 0 : 8 + (p % BYTES_POR_LINHA) * 3));
+    const marcas = cursores.filter((c) => c.posicao <= limite).map((c) => ({ ...c, em: deslocamento(c.posicao) })).sort((a, b) => a.em - b.em);
+    let inicio = 0;
+    for (const cursor of marcas) {
+        if (cursor.em > inicio) pre.appendChild(document.createTextNode(texto.slice(inicio, cursor.em)));
+        inicio = Math.max(inicio, cursor.em);
+        const marca = document.createElement('span');
+        marca.className = 'arquivo-cursor';
+        marca.title = `${cursor.rotulo}: posição ${cursor.posicao}`;
+        const rotulo = document.createElement('span');
+        rotulo.className = 'arquivo-cursor__rotulo';
+        rotulo.textContent = cursor.rotulo;
+        marca.appendChild(rotulo);
+        pre.appendChild(marca);
+    }
+    if (texto.length > inicio) pre.appendChild(document.createTextNode(texto.slice(inicio)));
+    if (bytes.length > limite) pre.appendChild(document.createTextNode(`… mais ${bytes.length - limite} bytes`));
+    return pre;
+}
 
 function mostraAba(qual) {
     const arquivos = qual === 'arquivos';
@@ -1024,11 +1085,12 @@ function renderArquivosDoPrograma(visao) {
         info.className = 'arquivo-cartao__info';
         const estado = document.createElement('span');
         estado.className = 'arquivo-cartao__estado';
+        const binario = !!bytes && ehBinario(bytes);
         if (!bytes) {
             estado.classList.add('arquivo-cartao__estado--apagado');
             estado.textContent = 'apagado';
         } else {
-            info.textContent = `${bytes.length} bytes`;
+            info.textContent = binario ? `${bytesPorExtenso(bytes.length)} · binário` : bytesPorExtenso(bytes.length);
             estado.textContent = handles.length
                 ? handles.map((h) => `aberto com "${h.meta.arquivo.modo}" (FILE em ${h.endereco}), posição ${h.posicao}`).join(' · ')
                 : 'fechado';
@@ -1041,25 +1103,33 @@ function renderArquivosDoPrograma(visao) {
             salvar.type = 'button';
             salvar.className = 'btn btn--ghost btn--xs';
             salvar.textContent = '💾 Salvar';
-            salvar.title = 'Salvar este conteúdo no painel Arquivos';
             salvar.setAttribute('aria-label', `Salvar ${nome} no painel Arquivos`);
-            salvar.addEventListener('click', () => {
-                if (window.IFSCeeArquivos) window.IFSCeeArquivos.salvaDoPrograma(nome, textoDosBytes(bytes));
-            });
+            if (binario) {
+                // O painel Arquivos guarda texto: os bytes de um arquivo binário não voltariam iguais
+                salvar.disabled = true;
+                salvar.title = 'Arquivo binário: o painel Arquivos guarda só texto. Use ⬇ para baixar os bytes.';
+            } else {
+                salvar.title = 'Salvar este conteúdo no painel Arquivos';
+                salvar.addEventListener('click', () => {
+                    if (window.IFSCeeArquivos) window.IFSCeeArquivos.salvaDoPrograma(nome, textoDosBytes(bytes));
+                });
+            }
             const baixar = document.createElement('button');
             baixar.type = 'button';
             baixar.className = 'btn btn--ghost btn--xs';
             baixar.textContent = '⬇';
             baixar.title = 'Baixar este arquivo';
             baixar.setAttribute('aria-label', `Baixar ${nome}`);
-            baixar.addEventListener('click', () => baixaArquivo(nome, textoDosBytes(bytes)));
+            baixar.addEventListener('click', () => (binario
+                ? baixaArquivo(nome, Uint8Array.from(bytes), 'application/octet-stream')
+                : baixaArquivo(nome, textoDosBytes(bytes))));
             acoes.append(salvar, baixar);
             topo.appendChild(acoes);
         }
         cartao.appendChild(topo);
         if (bytes) {
             const cursores = handles.map((h, k) => ({ posicao: h.posicao, rotulo: handles.length > 1 ? `FILE ${k + 1}` : 'FILE' }));
-            cartao.appendChild(conteudoComCursores(bytes, cursores));
+            cartao.appendChild(binario ? hexadecimalComCursores(bytes, cursores) : conteudoComCursores(bytes, cursores));
         }
         painelArquivosPrograma.appendChild(cartao);
     }
@@ -1111,14 +1181,14 @@ function valorObservado(mem, addr, meta) {
         const values = [];
         for (let i = 0; i < Math.min(meta.totalLength, 5); i++) {
             const v = mem.read(addr + (i * meta.byteSize));
-            values.push(v === null ? '?' : v);
+            values.push(v === null ? '?' : textoDoValor(v, meta.type));
         }
         return `[${values.join(', ')}${meta.totalLength > 5 ? ', ...' : ''}]`;
     }
     const v = mem.read(addr);
     if (v === null) return 'não inicializada';
     if (ehTipoChar(meta.type) && v >= 32 && v < 127) return `'${String.fromCharCode(v)}' (${v})`;
-    return v;
+    return textoDoValor(v, meta.type);
 }
 
 function updateWatchPanel(mem) {
@@ -1194,7 +1264,7 @@ function createASTNode(node, path) {
     if (!node || typeof node !== 'object') {
         const simpleDiv = document.createElement('div');
         simpleDiv.className = 'ast-node';
-        simpleDiv.innerHTML = `<span class="ast-value">${escapaHtml(JSON.stringify(node))}</span>`;
+        simpleDiv.innerHTML = `<span class="ast-value">${escapaHtml(jsonSeguro(node))}</span>`;
         return simpleDiv;
     }
     const nodeDiv = document.createElement('div');
@@ -1236,7 +1306,7 @@ function createASTNode(node, path) {
             } else if (value !== null && value !== undefined) {
                 const propDiv = document.createElement('div');
                 propDiv.style.marginLeft = '20px';
-                propDiv.innerHTML = `<span class="ast-property">${escapaHtml(key)}:</span> <span class="ast-value">${escapaHtml(JSON.stringify(value))}</span>`;
+                propDiv.innerHTML = `<span class="ast-property">${escapaHtml(key)}:</span> <span class="ast-value">${escapaHtml(jsonSeguro(value))}</span>`;
                 childrenDiv.appendChild(propDiv);
             }
         });
@@ -1264,7 +1334,7 @@ function getNodeDetails(node) {
     if (node.varName) details.push(`<span class="ast-value">${escapaHtml(node.varName)}</span>`);
     if (node.field) details.push(`<span class="ast-value">.${escapaHtml(node.field)}</span>`);
     if (node.operator) details.push(`<span class="ast-value">op: ${escapaHtml(node.operator)}</span>`);
-    if (node.value !== undefined && node.type === 'Literal') details.push(`<span class="ast-value">= ${escapaHtml(JSON.stringify(node.value))}</span>`);
+    if (node.value !== undefined && node.type === 'Literal') details.push(`<span class="ast-value">= ${escapaHtml(jsonSeguro(node.value))}</span>`);
     if (node.varType) details.push(`<span class="ast-property">type: ${escapaHtml(node.varType)}</span>`);
     if (node.returnType) details.push(`<span class="ast-property">returns: ${escapaHtml(node.returnType)}</span>`);
     if (node.ehSeta !== undefined) details.push(`<span class="ast-property">${node.ehSeta ? '->' : '.'}</span>`);
@@ -1280,7 +1350,7 @@ btnToggleAST.addEventListener('click', () => {
 
 btnExportAST.addEventListener('click', () => {
     if (!parsedAST) { mostraStatus('Prepare a execução para gerar a AST.', 'erro'); return; }
-    baixaArquivo('ast.json', JSON.stringify(parsedAST, null, 2), 'application/json');
+    baixaArquivo('ast.json', jsonSeguro(parsedAST, 2), 'application/json');
 });
 
 btnExpandAll.addEventListener('click', () => {

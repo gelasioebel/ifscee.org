@@ -33,6 +33,15 @@ const C_KEYWORDS = new Set([
     'sizeof', 'inline'
 ]);
 
+// Valor exato de uma constante inteira: Number até 2^53 − 1 e BigInt acima disso
+// (0xFFFFFFFFFFFFFFFF e 9223372036854775807 não cabem exatos num Number)
+function inteiroExato(digitos, base) {
+    const v = parseInt(digitos, base);
+    if (v <= Number.MAX_SAFE_INTEGER) return v;
+    const prefixo = { 2: '0b', 8: '0o', 10: '', 16: '0x' }[base];
+    return BigInt(prefixo + digitos.replace(/^0+(?=\d)/, ''));
+}
+
 const codificadorDoLexico = typeof TextEncoder !== 'undefined' ? new TextEncoder() : null;
 const bytesUtf8 = (texto) => (codificadorDoLexico ? Array.from(codificadorDoLexico.encode(texto)) : [...texto].map((c) => c.charCodeAt(0) & 0xFF));
 
@@ -188,14 +197,14 @@ class IFSCeeLexer {
                 const expoente = parseInt(fonte.slice(inicio, this.position).split(/[pP]/)[1], 10);
                 valor = (parseInt(mantissa || '0', 16) + (fracao ? parseInt(fracao, 16) / Math.pow(16, fracao.length) : 0)) * Math.pow(2, expoente);
             } else {
-                valor = parseInt(mantissa, 16);
+                valor = inteiroExato(mantissa, 16);
             }
         } else if (fonte[this.position] === '0' && /[bB]/.test(fonte[this.position + 1] || '')) {
             this.avanca(2);
             const a = this.position;
             le(/[01]/);
             if (a === this.position) throw this.erro('Constante binária sem dígitos.', linha, coluna);
-            valor = parseInt(fonte.slice(a, this.position), 2);
+            valor = inteiroExato(fonte.slice(a, this.position), 2);
         } else {
             le(/[0-9]/);
             if (fonte[this.position] === '.') { ehFlutuante = true; this.avanca(); le(/[0-9]/); }
@@ -213,9 +222,9 @@ class IFSCeeLexer {
                 valor = parseFloat(texto.startsWith('.') ? '0' + texto : texto);
             } else if (texto.length > 1 && texto[0] === '0') {
                 if (/[89]/.test(texto)) throw this.erro(`Dígito inválido em constante octal: '${texto}'. Um número que começa com 0 é octal e só aceita dígitos de 0 a 7.`, linha, coluna);
-                valor = parseInt(texto, 8);
+                valor = inteiroExato(texto, 8);
             } else {
-                valor = parseInt(texto, 10);
+                valor = inteiroExato(texto, 10);
             }
         }
 
@@ -364,6 +373,7 @@ class IFSCeeLexer {
         } else {
             // Constante multicaractere, como no gcc: bytes juntos em big-endian
             valor = valores.reduce((acc, b) => ((acc << 8) | (b & 0xFF)) | 0, 0);
+            // eslint-disable-next-line no-control-regex -- procura de propósito o byte nulo
             const motivo = /[^\x00-\x7F]/.test(texto) ? `'${texto}' tem acento e ocupa ${valores.length} bytes em UTF-8` : `'${texto}' tem mais de um caractere`;
             this.avisa(`Constante multicaractere: ${motivo}, então vale ${valor}. Para texto, use string entre aspas duplas.`, linha);
         }

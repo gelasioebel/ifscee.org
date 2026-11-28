@@ -11,6 +11,13 @@ class BinaryExpressionNode { constructor(l, o, r, line) { this.type = 'BinaryExp
 class UnaryExpressionNode { constructor(o, a, l) { this.type = 'UnaryExpression'; this.operator = o; this.argument = a; this.line = l; } }
 class AssignmentExpressionNode { constructor(l, o, r, line) { this.type = 'AssignmentExpression'; this.left = l; this.operator = o; this.right = r; this.line = line; } }
 class IndexExpressionNode { constructor(ao, indexExprs, l) { this.type = 'IndexExpression'; this.arrayObject = ao; this.indexExpressions = indexExprs; this.line = l; } }
+// Maior valor de cada tipo inteiro (gcc em x86-64), para tipar as constantes
+const LIMITE_DO_TIPO = {
+    'int': 2147483647, 'unsigned int': 4294967295,
+    'long': 2n ** 63n - 1n, 'unsigned long': 2n ** 64n - 1n,
+    'long long': 2n ** 63n - 1n, 'unsigned long long': 2n ** 64n - 1n,
+};
+
 class LiteralNode { constructor(v, rt, l, tipo) { this.type = 'Literal'; this.value = v; this.rawType = rt; this.line = l; if (tipo) this.tipo = tipo; } }
 class IdentifierNode { constructor(n, l) { this.type = 'Identifier'; this.name = n; this.line = l; } }
 class CallExpressionNode { constructor(c, a, l) { this.type = 'CallExpression'; this.callee = c; this.arguments = a; this.line = l; } }
@@ -445,7 +452,8 @@ class IFSCeeParser {
     avaliaConstante(no) {
         if (!no) return null;
         switch (no.type) {
-            case 'Literal': return no.rawType === 'NUMBER' ? no.value : null;
+            // Constantes enormes (BigInt) não servem para enum nem tamanho de array: vira Number
+            case 'Literal': return no.rawType === 'NUMBER' ? Number(no.value) : null;
             case 'CastExpression': return this.avaliaConstante(no.argument);
             case 'UnaryExpression': {
                 const v = this.avaliaConstante(no.argument);
@@ -942,18 +950,20 @@ class IFSCeeParser {
             if (sufixo.includes('f')) return 'float';
             return sufixo.includes('l') ? 'long double' : 'double';
         }
+        // O primeiro tipo da lista em que o valor cabe (C99 6.4.4.1). Decimal sem u só vai
+        // para tipos com sinal; hexadecimal e octal também tentam os sem sinal.
         const ehUnsigned = sufixo.includes('u');
         const longs = (sufixo.match(/l/g) || []).length;
-        let tipo = longs >= 2 ? 'long long' : (longs === 1 ? 'long' : 'int');
-        if (tipo === 'int') {
-            if (!ehUnsigned && t.value > 2147483647) {
-                tipo = (ehHex || /^0\d/.test(literal)) && t.value <= 4294967295 ? 'unsigned int' : 'long';
-                if (tipo === 'unsigned int') return tipo;
-            } else if (ehUnsigned && t.value > 4294967295) {
-                tipo = 'long';
-            }
+        const decimal = !ehHex && !/^0[0-7bB]/.test(literal);
+        const base = ['int', 'long', 'long long'].slice(Math.min(longs, 2));
+        const candidatos = [];
+        for (const tipo of base) {
+            if (!ehUnsigned) candidatos.push(tipo);
+            if (ehUnsigned || !decimal) candidatos.push('unsigned ' + tipo);
         }
-        return ehUnsigned ? 'unsigned ' + tipo : tipo;
+        for (const tipo of candidatos) if (t.value <= LIMITE_DO_TIPO[tipo]) return tipo;
+        // Grande demais até para long long: o gcc avisa e usa um tipo sem sinal
+        return longs >= 2 ? 'unsigned long long' : 'unsigned long';
     }
 
     parsePrimary() {

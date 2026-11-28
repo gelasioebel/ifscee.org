@@ -210,6 +210,23 @@ describe('interface: histórico e memória', () => {
         expect(textos.some((t) => t.startsWith('malloc(12) HEAP (int[3]'))).toBe(true);
     });
 
+    test('inteiros de 64 bits e NaN aparecem na memória como no C', async () => {
+        const p = await abrePagina();
+        p.roda('#include <stdio.h>\n#include <limits.h>\n#include <math.h>\nstruct M { long long n; double d; };\nint main() {\n    unsigned long long u = ULLONG_MAX;\n    long long v[2] = {LLONG_MIN, 9007199254740993LL};\n    double z = 0.0;\n    double nan1 = z / z, nan2 = NAN, inf = -INFINITY;\n    struct M m = {LLONG_MAX, nan1};\n    printf("%llu %f %f %f\\n", u, nan1, nan2, inf);\n    return 0;\n}');
+        p.clica('btn-last');
+        const textos = p.memoria();
+        expect(textos).toContain('u = 18446744073709551615 STACK Tipo: unsigned long long | 8 bytes | Addr: 1000👁');
+        expect(textos.some((t) => t.includes('[0]-9223372036854775808[1]9007199254740993'))).toBe(true);
+        expect(textos.some((t) => t.startsWith('nan1 = -nan '))).toBe(true);
+        expect(textos.some((t) => t.startsWith('nan2 = nan '))).toBe(true);
+        expect(textos.some((t) => t.startsWith('inf = -inf '))).toBe(true);
+        expect(textos.some((t) => t.includes('.n (long long)9223372036854775807.d (double)-nan'))).toBe(true);
+        expect(p.saida()).toBe('18446744073709551615 -nan nan -inf\nFim do programa (código 0)');
+        // A árvore sintática mostra a constante enorme (BigInt) sem quebrar o JSON
+        expect(p.el('ast-visualizer').textContent).toContain('9007199254740993');
+        expect(p.erros).toEqual([]);
+    });
+
     test('Último num laço longo termina rápido', async () => {
         const p = await abrePagina();
         p.roda('#include <stdio.h>\nint main() {\n    int v[1000];\n    for (int i = 0; i < 3000; i++) v[i % 1000] = i;\n    printf("%d\\n", v[999]);\n    return 0;\n}');
@@ -373,6 +390,32 @@ describe('interface: arquivos do programa', () => {
         p.clica('aba-saida');
         expect(p.el('output-panel').hidden).toBe(false);
         expect(p.el('arquivos-programa').hidden).toBe(true);
+    });
+
+    test('arquivo binário do fwrite aparece em hexadecimal, com o cursor do FILE, e não vai para o painel', async () => {
+        const p = await abrePagina();
+        p.roda('#include <stdio.h>\nint main() {\n    int v[5] = {1, 256, -1, 65, 0x41424344};\n    FILE *f = fopen("v.bin", "wb");\n    fwrite(v, sizeof(int), 5, f);\n    fclose(f);\n    f = fopen("v.bin", "rb");\n    int x;\n    fread(&x, sizeof x, 1, f);\n    printf("%d\\n", x);\n    fclose(f);\n    return 0;\n}');
+        // Logo depois do fread: o FILE está aberto, na posição 4
+        for (let k = 0; k < 30 && p.linhaAtual() !== 10; k++) p.clica('btn-next');
+        expect(p.linhaAtual()).toBe(10);
+        p.clica('aba-arquivos');
+        const cartao = p.d.querySelector('#arquivos-programa .arquivo-cartao[aria-label="Arquivo v.bin"]');
+        expect(cartao.textContent).toContain('20 bytes · binário');
+        const hexa = cartao.querySelector('.arquivo-conteudo--hexa');
+        const semCursor = hexa.cloneNode(true);
+        semCursor.querySelectorAll('.arquivo-cursor').forEach((c) => c.remove());
+        expect(semCursor.textContent).toBe('000000  01 00 00 00 00 01 00 00 ff ff ff ff 41 00 00 00  |............A...|\n'
+            + '000010  44 43 42 41                                      |DCBA            |\n');
+        // O cursor do FILE fica antes do quinto byte: o primeiro int (4 bytes) já foi lido
+        const cursor = hexa.querySelector('.arquivo-cursor');
+        expect(cursor.title).toBe('FILE: posição 4');
+        expect(cursor.previousSibling.textContent).toBe('000000  01 00 00 00 ');
+        const salvar = cartao.querySelector('button[aria-label="Salvar v.bin no painel Arquivos"]');
+        expect(salvar.disabled).toBe(true);
+        expect(salvar.title).toContain('binário');
+        p.clica('btn-last');
+        expect(p.saida()).toBe('1\nFim do programa (código 0)');
+        expect(p.erros).toEqual([]);
     });
 });
 
