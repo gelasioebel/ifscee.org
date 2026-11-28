@@ -940,6 +940,21 @@ int main() { printf("%s", "linha1\\nlinha2\\n"); return 0; }`
 int main() { int n = sizeof(L"ab"); printf("%d\\n", n > 0); return 0; }`
     },
     {
+        id: 'L06',
+        desc: 'NaN passa por fabs, fmin e fmax como no C99',
+        achado: 'LIB-07',
+        espera: 'gcc',
+        falhaConhecida: false,
+        code: `#include <stdio.h>
+#include <math.h>
+int main() {
+    double n = sqrt(-1.0);
+    printf("%f %f %f %.2f\\n", fabs(n), fmin(n, 2.0), fmax(1.0, n), fabs(n));
+    printf("%f %f %f\\n", hypot(3, 4), trunc(-2.7), log2(8));
+    return 0;
+}`
+    },
+    {
         id: 'D01',
         desc: 'literal 08 (octal inválido)',
         achado: 'LEX-03',

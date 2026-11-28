@@ -1372,13 +1372,22 @@ class IFSCeeInterpreter {
             exp: Math.exp, log: Math.log, log10: Math.log10, log2: Math.log2, sqrt: Math.sqrt, cbrt: Math.cbrt,
             ceil: Math.ceil, floor: Math.floor, fabs: Math.abs, round: arredonda, trunc: Math.trunc,
         };
-        for (const [nome, fn] of Object.entries(umArgumento)) nativa(nome, function* (args) { return fn(args[0] || 0); });
-        nativa('pow', function* (args) { return Math.pow(args[0] || 0, args[1] || 0); });
-        nativa('atan2', function* (args) { return Math.atan2(args[0] || 0, args[1] || 0); });
-        nativa('fmod', function* (args) { return (args[0] || 0) % (args[1]); });
-        nativa('hypot', function* (args) { return Math.hypot(args[0] || 0, args[1] || 0); });
-        nativa('fmin', function* (args) { return Math.min(args[0], args[1]); });
-        nativa('fmax', function* (args) { return Math.max(args[0], args[1]); });
+        // 'x || 0' trocaria NaN por 0: fabs(sqrt(-1)) daria 0 em vez de nan
+        const real = (v) => (v === null || v === undefined ? 0 : Number(v));
+        for (const [nome, fn] of Object.entries(umArgumento)) nativa(nome, function* (args) { return fn(real(args[0])); });
+        nativa('pow', function* (args) { return Math.pow(real(args[0]), real(args[1])); });
+        nativa('atan2', function* (args) { return Math.atan2(real(args[0]), real(args[1])); });
+        nativa('fmod', function* (args) { return real(args[0]) % real(args[1]); });
+        nativa('hypot', function* (args) { return Math.hypot(real(args[0]), real(args[1])); });
+        // fmin e fmax ignoram um NaN e devolvem o outro valor, como no C99
+        const semNaN = (fn) => function* (args) {
+            const a = real(args[0]), b = real(args[1]);
+            if (Number.isNaN(a)) return b;
+            if (Number.isNaN(b)) return a;
+            return fn(a, b);
+        };
+        nativa('fmin', semNaN(Math.min));
+        nativa('fmax', semNaN(Math.max));
 
         // ─── ctype.h ──────────────────────────────────────────────────
         const classe = (fn) => function* (args) { return fn(Math.trunc(args[0] || 0)) ? 1 : 0; };

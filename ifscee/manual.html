@@ -1666,6 +1666,8 @@ arr[<span class="tk-n">2</span>] = <span class="tk-n">15</span>;
                 <li><strong>Funções com número variável de argumentos</strong> escritas por você (<code>va_list</code>, <code>&lt;stdarg.h&gt;</code>): dão erro. O <code>printf</code> e o <code>scanf</code> da biblioteca funcionam.</li>
                 <li><strong>Campos de bits</strong> (<code>unsigned a : 3;</code>): aceitos, mas cada campo ocupa um <code>unsigned</code> inteiro, então o <code>sizeof</code> da struct difere do gcc.</li>
                 <li><strong><code>long double</code></strong>: tem a precisão de um <code>double</code>.</li>
+                <li><strong>Inteiros de 64 bits muito grandes</strong>: valores acima de 2<sup>53</sup> (cerca de 9 quatrilhões), como <code>ULLONG_MAX</code>, perdem precisão.</li>
+                <li><strong>NaN</strong> sai sempre como <code>nan</code>; no x86, o gcc imprime <code>-nan</code> para resultados como <code>sqrt(-1)</code> e <code>0.0/0.0</code>.</li>
                 <li><strong><code>system()</code></strong> e outras funções do sistema operacional: não têm efeito (com aviso).</li>
                 <li><strong>Limites da máquina virtual</strong>: pilha de cerca de 1 MB, heap de 8 MB; ⏭ para depois de 100 mil passos para não travar o navegador num laço infinito.</li>
                 <li><strong>Endereços</strong>: são números simulados (pilha a partir de 1000, heap a partir de 1.000.000), então <code>%p</code> não imprime o mesmo que no gcc.</li>
