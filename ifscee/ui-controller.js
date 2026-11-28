@@ -356,6 +356,15 @@ btnPrepare.addEventListener('click', () => {
         aviso.className = 'saida-erro';
         aviso.textContent = e.message;
         outputPanel.append(aviso);
+        // Recurso fora do subconjunto: aponta para a lista do que funciona
+        if (/não (é|são) suportad/.test(e.message || '')) {
+            const link = document.createElement('button');
+            link.type = 'button';
+            link.className = 'saida-link';
+            link.dataset.abreManual = 'suporte';
+            link.textContent = 'Veja o que o IFSCee suporta no Manual';
+            outputPanel.append(link);
+        }
         const m = /\[Linha (\d+)/.exec(e.message || '');
         if (m) marcaLinhaComErro(Number(m[1]));
     }

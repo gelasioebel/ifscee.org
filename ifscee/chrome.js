@@ -471,12 +471,24 @@ window.IFSCeeDialogo = (function () {
 
     let jaCarregou = false;
 
-    opener.addEventListener('click', () => {
-        if (frame && !jaCarregou) {
-            frame.setAttribute('src', 'manual.html');
+    // Abre o manual; com âncora, vai direto à seção (por exemplo, #suporte)
+    function abreManual(ancora) {
+        if (frame) {
+            if (ancora) frame.setAttribute('src', `manual.html#${ancora}`);
+            else if (!jaCarregou) frame.setAttribute('src', 'manual.html');
             jaCarregou = true;
         }
+        document.querySelectorAll('dialog[open]').forEach((aberto) => { if (aberto !== dialog) fechaDialogo(aberto); });
         abreDialogo(dialog);
+    }
+
+    opener.addEventListener('click', () => abreManual(null));
+    // Botões e links com data-abre-manual="seção", inclusive os criados depois (console)
+    document.addEventListener('click', (event) => {
+        const alvo = event.target.closest('[data-abre-manual]');
+        if (!alvo) return;
+        event.preventDefault();
+        abreManual(alvo.dataset.abreManual || null);
     });
 
     dialog.addEventListener('click', (event) => {

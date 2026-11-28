@@ -469,6 +469,11 @@ body {
 .saida-stderr { color: #ff8a80; }
 .saida-eco { color: #80d8ff; }
 .terminal-output:empty::before { content: attr(data-vazio); opacity: 0.6; font-style: italic; }
+.saida-link {
+    display: inline-block; margin-top: 6px; padding: 0;
+    border: none; background: none; cursor: pointer;
+    color: #80d8ff; font: inherit; text-decoration: underline;
+}
 
 /* ============ ENTRADA DO PROGRAMA ============ */
 .entrada-programa {

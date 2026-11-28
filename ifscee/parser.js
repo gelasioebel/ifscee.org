@@ -678,7 +678,17 @@ class IFSCeeParser {
                 case 'case': case 'default':
                     throw new Error(`[Linha ${token.line}] '${token.value}' fora de um switch.`);
                 case 'goto':
-                    throw new Error(`[Linha ${token.line}] 'goto' não é suportado pelo IFSCee.`);
+                    throw new Error(`[Linha ${token.line}] 'goto' não é suportado pelo IFSCee. Use um laço (while, for) ou break.`);
+            }
+        }
+        if (token.type === 'IDENTIFIER') {
+            const seguinte = this.tokens[this.position + 1];
+            // 'nome:' no começo de um comando é um rótulo de goto
+            if (this.ehSimbolo(':', seguinte)) {
+                throw new Error(`[Linha ${token.line}] Rótulos como '${token.value}:' (usados com goto) não são suportados pelo IFSCee. Use um laço (while, for) ou break.`);
+            }
+            if (token.value === 'va_list') {
+                throw new Error(`[Linha ${token.line}] Funções com número variável de argumentos (va_list, va_start, va_arg, de <stdarg.h>) não são suportadas pelo IFSCee.`);
             }
         }
         const expr = this.parseExpression();
